@@ -1,4 +1,3 @@
-use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 use super::server::Server;
@@ -44,8 +43,7 @@ fn shared_cache_membership_and_destruction_notifications() {
     });
 
     let server = server.build();
-    let mut client = server.client().connect();
-    client.read_exact(&mut [0]).unwrap();
+    let client = server.client().connect();
     drop(client);
     drop(server);
     let ctx = context.lock().unwrap().take().unwrap();
