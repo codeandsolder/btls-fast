@@ -5510,6 +5510,13 @@ impl<S> MidHandshakeSslStream<S> {
 }
 
 /// A TLS session over a stream.
+///
+/// Like the underlying connection, a stream is not safe for concurrent access.
+///
+/// ```compile_fail
+/// fn requires_sync<T: Sync>() {}
+/// requires_sync::<btls::ssl::SslStream<std::net::TcpStream>>();
+/// ```
 pub struct SslStream<S> {
     ssl: ManuallyDrop<Ssl>,
     method: ManuallyDrop<BioMethod>,

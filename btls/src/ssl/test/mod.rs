@@ -1574,10 +1574,8 @@ fn no_version_overlap() {
 
 fn _check_kinds() {
     fn is_send<T: Send>() {}
-    fn is_sync<T: Sync>() {}
 
     is_send::<SslStream<TcpStream>>();
-    is_sync::<SslStream<TcpStream>>();
 }
 
 #[test]
