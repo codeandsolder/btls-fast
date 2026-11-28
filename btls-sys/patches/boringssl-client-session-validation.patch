@@ -1,8 +1,8 @@
 diff --git a/crypto/x509/x509_lu.cc b/crypto/x509/x509_lu.cc
-index 126bf334d..316185b0f 100644
+index 896337f86..06ff9c2ee 100644
 --- a/crypto/x509/x509_lu.cc
 +++ b/crypto/x509/x509_lu.cc
-@@ -565,6 +565,10 @@ void X509_STORE_set_verify_cb(X509_STORE *ctx,
+@@ -560,6 +560,10 @@ void X509_STORE_set_verify_cb(X509_STORE *ctx,
    impl->verify_cb = verify_cb;
  }
  
@@ -14,12 +14,12 @@ index 126bf334d..316185b0f 100644
    return ctx->ctx;
  }
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index ca1c2d50b..9a2004041 100644
+index d74e22ef8..53727fb35 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -2347,6 +2347,30 @@ OPENSSL_EXPORT int SSL_CTX_get_session_cache_mode(const SSL_CTX *ctx);
+@@ -2455,6 +2455,30 @@ OPENSSL_EXPORT int SSL_CTX_get_session_cache_mode(const SSL_CTX *ctx);
  // It is an error to call this function after the handshake has begun.
- OPENSSL_EXPORT int SSL_set_session(SSL *ssl, SSL_SESSION *session);
+ OPENSSL_EXPORT int SSL_set_session(SSL *ssl, const SSL_SESSION *session);
  
 +// SSL_set_session_with_validator configures a client session and a callback
 +// which must approve the session immediately before it is offered. A rejected
@@ -49,10 +49,10 @@ index ca1c2d50b..9a2004041 100644
  // session in TLS 1.2 or earlier. This is how long we are willing to use the
  // secret to encrypt traffic without fresh key material.
 diff --git a/include/openssl/x509.h b/include/openssl/x509.h
-index df57bb390..026874465 100644
+index 9329ad149..cacc21f90 100644
 --- a/include/openssl/x509.h
 +++ b/include/openssl/x509.h
-@@ -5204,6 +5204,12 @@ OPENSSL_EXPORT void X509_STORE_CTX_set_verify_cb(
+@@ -5226,6 +5226,12 @@ OPENSSL_EXPORT void X509_STORE_CTX_set_verify_cb(
  OPENSSL_EXPORT void X509_STORE_set_verify_cb(
      X509_STORE *store, X509_STORE_CTX_verify_cb verify_cb);
  
@@ -66,10 +66,10 @@ index df57bb390..026874465 100644
  // `X509_STORE_set_verify_cb`.
  #define X509_STORE_set_verify_cb_func(store, func) \
 diff --git a/ssl/handshake_client.cc b/ssl/handshake_client.cc
-index 3d57f34da..eabb4b17c 100644
+index 5a300f1ef..41088fe3d 100644
 --- a/ssl/handshake_client.cc
 +++ b/ssl/handshake_client.cc
-@@ -370,7 +370,9 @@ static enum ssl_hs_wait_t do_start_connect(SSL_HANDSHAKE *hs) {
+@@ -380,7 +380,9 @@ static enum ssl_hs_wait_t do_start_connect(SSL_HANDSHAKE *hs) {
          hs->pake_prover != nullptr ||
          !ssl_session_is_time_valid(ssl, ssl->session.get()) ||
          SSL_is_quic(ssl) != int{ssl->session->is_quic} ||
@@ -81,10 +81,10 @@ index 3d57f34da..eabb4b17c 100644
        session_type = SSLSessionType::kNotResumable;
      }
 diff --git a/ssl/internal.h b/ssl/internal.h
-index 8efc21e06..f9a6c416a 100644
+index d3b23d06c..f8bc823b8 100644
 --- a/ssl/internal.h
 +++ b/ssl/internal.h
-@@ -3477,6 +3477,10 @@ struct SSL_CONFIG {
+@@ -3522,6 +3522,10 @@ struct SSL_CONFIG {
  
    X509_VERIFY_PARAM *param = nullptr;
  
@@ -96,10 +96,10 @@ index 8efc21e06..f9a6c416a 100644
    UniquePtr<SSLCipherPreferenceList> cipher_list;  // for TLS 1.2 ciphers.
  
 diff --git a/ssl/ssl_session.cc b/ssl/ssl_session.cc
-index 8c08eb87f..bc3fe15c5 100644
+index aaa24c11f..ce0f50a40 100644
 --- a/ssl/ssl_session.cc
 +++ b/ssl/ssl_session.cc
-@@ -1154,6 +1154,23 @@ int SSL_set_session(SSL *ssl, SSL_SESSION *session) {
+@@ -1161,6 +1161,23 @@ int SSL_set_session(SSL *ssl, const SSL_SESSION *session) {
    }
  
    ssl_set_session(ssl_impl, FromOpaque(session));
@@ -124,7 +124,7 @@ index 8c08eb87f..bc3fe15c5 100644
  }
  
 diff --git a/ssl/ssl_x509.cc b/ssl/ssl_x509.cc
-index cc441ee12..b0c9d596a 100644
+index 664b3e6c2..c02b3e14f 100644
 --- a/ssl/ssl_x509.cc
 +++ b/ssl/ssl_x509.cc
 @@ -199,9 +199,10 @@ static void ssl_crypto_x509_session_clear(SSLSession *session) {

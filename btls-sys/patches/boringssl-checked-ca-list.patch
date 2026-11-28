@@ -1,8 +1,9 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index 35a9b391a..1d6872528 100644
+index 7ab8d3a5d..7242e8a58 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -1243,5 +1243,6 @@ OPENSSL_EXPORT size_t SSL_get0_peer_delegation_algorithms(
+@@ -1243,13 +1243,15 @@ OPENSSL_EXPORT size_t SSL_get0_peer_delegation_algorithms(
+ // SSL_CTX_get0_certificate returns `ctx`'s leaf certificate.
  OPENSSL_EXPORT X509 *SSL_CTX_get0_certificate(const SSL_CTX *ctx);
  
 -// SSL_get_certificate returns `ssl`'s leaf certificate.
@@ -10,7 +11,7 @@ index 35a9b391a..1d6872528 100644
 +// if the handshake configuration has been shed.
  OPENSSL_EXPORT X509 *SSL_get_certificate(const SSL *ssl);
  
-@@ -1249,5 +1250,6 @@ OPENSSL_EXPORT X509 *SSL_get_certificate(const SSL *ssl);
+ // SSL_CTX_get0_privatekey returns `ctx`'s private key.
  OPENSSL_EXPORT EVP_PKEY *SSL_CTX_get0_privatekey(const SSL_CTX *ctx);
  
 -// SSL_get_privatekey returns `ssl`'s private key.
@@ -18,7 +19,9 @@ index 35a9b391a..1d6872528 100644
 +// handshake configuration has been shed.
  OPENSSL_EXPORT EVP_PKEY *SSL_get_privatekey(const SSL *ssl);
  
-@@ -3447,4 +3449,12 @@ OPENSSL_EXPORT void SSL_CTX_set_client_CA_list(SSL_CTX *ctx,
+ // SSL_CTX_get0_chain_certs sets `*out_chain` to `ctx`'s certificate chain and
+@@ -3465,6 +3467,14 @@ OPENSSL_EXPORT void SSL_set_client_CA_list(SSL *ssl,
+ OPENSSL_EXPORT void SSL_CTX_set_client_CA_list(SSL_CTX *ctx,
                                                 STACK_OF(X509_NAME) *name_list);
  
 +// SSL_set1_client_CA_list and SSL_CTX_set1_client_CA_list copy the supplied
@@ -31,27 +34,33 @@ index 35a9b391a..1d6872528 100644
 +
  // SSL_set0_client_CAs sets `ssl`'s client certificate CA list to `name_list`,
  // which should contain DER-encoded distinguished names (RFC 5280). It takes
+ // ownership of `name_list`.
 diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
-index 1c8631416..107621049 100644
+index 863a06e32..9b71c40ee 100644
 --- a/ssl/ssl_lib.cc
 +++ b/ssl/ssl_lib.cc
-@@ -2767,5 +2767,4 @@ EVP_PKEY *SSL_get_privatekey(const SSL *ssl) {
+@@ -2751,7 +2751,6 @@ size_t SSL_get0_peer_delegation_algorithms(const SSL *ssl,
+ EVP_PKEY *SSL_get_privatekey(const SSL *ssl) {
    const auto *ssl_impl = FromOpaque(ssl);
    if (!ssl_impl->config) {
 -    assert(ssl_impl->config);
      return nullptr;
    }
+   return ssl_impl->config->cert->legacy_credential->privkey.get();
 diff --git a/ssl/ssl_x509.cc b/ssl/ssl_x509.cc
-index 911886162..263941c35 100644
+index 1e8c42053..a5c6c6935 100644
 --- a/ssl/ssl_x509.cc
 +++ b/ssl/ssl_x509.cc
-@@ -749,5 +749,4 @@ X509 *SSL_get_certificate(const SSL *ssl) {
+@@ -748,7 +748,6 @@ X509 *SSL_get_certificate(const SSL *ssl) {
+   const auto *ssl_impl = FromOpaque(ssl);
    check_ssl_x509_method(ssl_impl);
    if (!ssl_impl->config) {
 -    assert(ssl_impl->config);
      return nullptr;
    }
-@@ -975,10 +974,10 @@ STACK_OF(X509_NAME) *SSL_dup_CA_list(STACK_OF(X509_NAME) *list) {
+   return ssl_cert_get0_leaf(ssl_impl->config->cert.get());
+@@ -974,48 +973,66 @@ STACK_OF(X509_NAME) *SSL_dup_CA_list(STACK_OF(X509_NAME) *list) {
+   return sk_X509_NAME_deep_copy(list, X509_NAME_dup, X509_NAME_free);
  }
  
 -static void set_client_CA_list(UniquePtr<STACK_OF(CRYPTO_BUFFER)> *ca_list,
@@ -64,7 +73,7 @@ index 911886162..263941c35 100644
 +    return false;
    }
  
-@@ -986,36 +985,54 @@ static void set_client_CA_list(UniquePtr<STACK_OF(CRYPTO_BUFFER)> *ca_list,
+   for (X509_NAME *name : name_list) {
      uint8_t *outp = nullptr;
      int len = i2d_X509_NAME(name, &outp);
 -    if (len < 0) {

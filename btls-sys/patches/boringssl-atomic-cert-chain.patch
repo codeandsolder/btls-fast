@@ -1,9 +1,10 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index 1d6872528..7579cf9a9 100644
+index 7242e8a58..0808cc680 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -1090,4 +1090,13 @@ OPENSSL_EXPORT int SSL_CTX_use_certificate(SSL_CTX *ctx, X509 *x509);
- OPENSSL_EXPORT int SSL_use_certificate(SSL *ssl, X509 *x509);
+@@ -1089,6 +1089,15 @@ OPENSSL_EXPORT int SSL_CTX_use_certificate(SSL_CTX *ctx, const X509 *x509);
+ // inconsistent with `x509`, the private key is silently dropped.
+ OPENSSL_EXPORT int SSL_use_certificate(SSL *ssl, const X509 *x509);
  
 +// SSL_CTX_use_certificate_chain and SSL_use_certificate_chain install the
 +// complete X.509 chain including its leaf. The caller retains ownership of
@@ -16,11 +17,13 @@ index 1d6872528..7579cf9a9 100644
 +
  // SSL_CTX_use_PrivateKey sets `ctx`'s private key to `pkey`. It returns one on
  // success and zero on failure. If `ctx` had a private key or
+ // `SSL_PRIVATE_KEY_METHOD` previously configured, it is replaced.
 diff --git a/ssl/internal.h b/ssl/internal.h
-index 09c255ae9..4695791e3 100644
+index 201a9eeab..3f6d61130 100644
 --- a/ssl/internal.h
 +++ b/ssl/internal.h
-@@ -1558,4 +1558,9 @@ class SSLCredential : public ssl_credential_st,
+@@ -1556,6 +1556,11 @@ class SSLCredential : public ssl_credential_st,
+   // the new leaf certificate, it is silently discarded.
    bool SetLeafCert(UniquePtr<CRYPTO_BUFFER> leaf, bool discard_key_on_mismatch);
  
 +  // SetCertChain installs an already allocated complete chain, validating its
@@ -30,11 +33,13 @@ index 09c255ae9..4695791e3 100644
 +
    // ClearIntermediateCerts clears intermediate certificates in the certificate
    // chain, while preserving the leaf.
+   void ClearIntermediateCerts();
 diff --git a/ssl/ssl_cert.cc b/ssl/ssl_cert.cc
-index d7abd6878..70ff7c88b 100644
+index ff98dc5cf..8f244b064 100644
 --- a/ssl/ssl_cert.cc
 +++ b/ssl/ssl_cert.cc
-@@ -102,18 +102,20 @@ static int cert_set_chain_and_key(
+@@ -112,20 +112,22 @@ static int cert_set_chain_and_key(
+     return 0;
    }
  
 -  cert->legacy_credential->ClearCertAndKey();
@@ -65,11 +70,13 @@ index d7abd6878..70ff7c88b 100644
 +  return 1;
  }
  
+ bool ssl_set_cert(CERT *cert, UniquePtr<CRYPTO_BUFFER> buffer) {
 diff --git a/ssl/ssl_credential.cc b/ssl/ssl_credential.cc
-index 44ea574eb..51f2a1af0 100644
+index d9342dbad..2bda20a06 100644
 --- a/ssl/ssl_credential.cc
 +++ b/ssl/ssl_credential.cc
-@@ -309,11 +309,11 @@ bool SSLCredential::SetLeafCert(UniquePtr<CRYPTO_BUFFER> leaf,
+@@ -308,13 +308,13 @@ bool SSLCredential::SetLeafCert(UniquePtr<CRYPTO_BUFFER> leaf,
+     return false;
    }
  
 -  if (private_key_matches_leaf && privkey != nullptr &&
@@ -87,7 +94,9 @@ index 44ea574eb..51f2a1af0 100644
 -    privkey = nullptr;
    }
  
-@@ -325,4 +325,8 @@ bool SSLCredential::SetLeafCert(UniquePtr<CRYPTO_BUFFER> leaf,
+   if (chain == nullptr) {
+@@ -324,6 +324,10 @@ bool SSLCredential::SetLeafCert(UniquePtr<CRYPTO_BUFFER> leaf,
+     }
    }
  
 +  if (mismatch) {
@@ -96,7 +105,9 @@ index 44ea574eb..51f2a1af0 100644
 +
    CRYPTO_BUFFER_free(sk_CRYPTO_BUFFER_value(chain.get(), 0));
    sk_CRYPTO_BUFFER_set(chain.get(), 0, leaf.release());
-@@ -333,4 +337,19 @@ bool SSLCredential::SetLeafCert(UniquePtr<CRYPTO_BUFFER> leaf,
+   if (private_key_matches_leaf) {
+@@ -332,6 +336,21 @@ bool SSLCredential::SetLeafCert(UniquePtr<CRYPTO_BUFFER> leaf,
+   return true;
  }
  
 +bool SSLCredential::SetCertChain(
@@ -116,7 +127,9 @@ index 44ea574eb..51f2a1af0 100644
 +
  void SSLCredential::ClearIntermediateCerts() {
    if (chain == nullptr) {
-@@ -623,17 +642,19 @@ int SSL_CREDENTIAL_set1_cert_chain(SSL_CREDENTIAL *cred,
+     return;
+@@ -621,19 +640,21 @@ int SSL_CREDENTIAL_set1_cert_chain(SSL_CREDENTIAL *cred,
+     return 0;
    }
  
 -  if (!cred_impl->SetLeafCert(UpRef(certs[0]),
@@ -144,11 +157,13 @@ index 44ea574eb..51f2a1af0 100644
 +                                 /*discard_key_on_mismatch=*/false);
  }
  
+ int SSL_CREDENTIAL_set1_delegated_credential(SSL_CREDENTIAL *cred,
 diff --git a/ssl/ssl_file.cc b/ssl/ssl_file.cc
 index c7d464591..e6c858de3 100644
 --- a/ssl/ssl_file.cc
 +++ b/ssl/ssl_file.cc
-@@ -332,10 +332,9 @@ int SSL_CTX_use_certificate_chain_file(SSL_CTX *ctx, const char *file) {
+@@ -331,12 +331,11 @@ int SSL_CTX_use_certificate_chain_file(SSL_CTX *ctx, const char *file) {
+     return 0;
    }
  
 -  if (!SSL_CTX_use_certificate(ctx, x.get())) {
@@ -161,7 +176,9 @@ index c7d464591..e6c858de3 100644
 -  SSL_CTX_clear_chain_certs(ctx);
    for (;;) {
      UniquePtr<X509> ca(
-@@ -345,16 +344,14 @@ int SSL_CTX_use_certificate_chain_file(SSL_CTX *ctx, const char *file) {
+         PEM_read_bio_X509(in.get(), nullptr, ctx_impl->default_passwd_callback,
+@@ -344,18 +343,16 @@ int SSL_CTX_use_certificate_chain_file(SSL_CTX *ctx, const char *file) {
+     if (ca == nullptr) {
        break;
      }
 -    if (!SSL_CTX_add1_chain_cert(ctx, ca.get())) {
@@ -183,13 +200,15 @@ index c7d464591..e6c858de3 100644
 +  return SSL_CTX_use_certificate_chain(ctx, chain.get());
  }
  
+ void SSL_CTX_set_default_passwd_cb(SSL_CTX *ctx, pem_password_cb *cb) {
 diff --git a/ssl/ssl_x509.cc b/ssl/ssl_x509.cc
-index 263941c35..7d87214bd 100644
+index a5c6c6935..cbaf7f425 100644
 --- a/ssl/ssl_x509.cc
 +++ b/ssl/ssl_x509.cc
-@@ -77,12 +77,24 @@ static void ssl_crypto_x509_cert_flush_cached_chain(CERT *cert) {
+@@ -76,14 +76,26 @@ static void ssl_crypto_x509_cert_flush_cached_chain(CERT *cert) {
+ // which case no change to `cert->chain` is made. It preserves the existing
  // leaf from `cert->chain`, if any.
- static bool ssl_cert_set1_chain(CERT *cert, STACK_OF(X509) *chain) {
+ static bool ssl_cert_set1_chain(CERT *cert, const STACK_OF(X509) *chain) {
 -  cert->legacy_credential->ClearIntermediateCerts();
 +  auto *cred = cert->legacy_credential.get();
 +  UniquePtr<STACK_OF(CRYPTO_BUFFER)> replacement(sk_CRYPTO_BUFFER_new_null());
@@ -198,7 +217,7 @@ index 263941c35..7d87214bd 100644
 +                   UpRef(sk_CRYPTO_BUFFER_value(cred->chain.get(), 0)))) {
 +    return false;
 +  }
-   for (X509 *x509 : chain) {
+   for (const X509 *x509 : chain) {
      UniquePtr<CRYPTO_BUFFER> buffer = x509_to_buffer(x509);
 -    if (!buffer ||
 -        !cert->legacy_credential->AppendIntermediateCert(std::move(buffer))) {
@@ -215,7 +234,9 @@ index 263941c35..7d87214bd 100644
 +  cred->chain = std::move(replacement);
  
    ssl_crypto_x509_cert_flush_cached_chain(cert);
-@@ -702,4 +714,44 @@ static int ssl_use_certificate(CERT *cert, X509 *x) {
+   return true;
+@@ -701,6 +713,46 @@ static int ssl_use_certificate(CERT *cert, const X509 *x) {
+   return ssl_set_cert(cert, std::move(buffer));
  }
  
 +static int ssl_use_certificate_chain(CERT *cert,
@@ -224,7 +245,7 @@ index 263941c35..7d87214bd 100644
 +  if (!buffers) {
 +    return 0;
 +  }
-+  for (X509 *x509 : chain) {
++  for (const X509 *x509 : chain) {
 +    UniquePtr<CRYPTO_BUFFER> buffer = x509_to_buffer(x509);
 +    if (!buffer || !PushToStack(buffers.get(), std::move(buffer))) {
 +      return 0;
@@ -258,5 +279,6 @@ index 263941c35..7d87214bd 100644
 +  return ssl_use_certificate_chain(impl->config->cert.get(), chain);
 +}
 +
- int SSL_use_certificate(SSL *ssl, X509 *x) {
+ int SSL_use_certificate(SSL *ssl, const X509 *x) {
    auto *ssl_impl = FromOpaque(ssl);
+   check_ssl_x509_method(ssl_impl);

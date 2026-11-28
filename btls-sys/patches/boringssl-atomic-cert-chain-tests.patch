@@ -1,8 +1,9 @@
 diff --git a/ssl/ssl_test.cc b/ssl/ssl_test.cc
-index 2031d3810..d2999445c 100644
+index e48f34306..bbe132440 100644
 --- a/ssl/ssl_test.cc
 +++ b/ssl/ssl_test.cc
-@@ -11939,4 +11939,37 @@ TEST(SSLTest, CertificatesFromFile) {
+@@ -11696,6 +11696,39 @@ TEST(SSLTest, CertificatesFromFile) {
+     EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_PEM, PEM_R_BAD_END_LINE));
      ERR_clear_error();
    }
 +
@@ -40,13 +41,15 @@ index 2031d3810..d2999445c 100644
 +  }
  }
  
+ TEST(SSLTest, EmptyWriteBlockedOnHandshakeData) {
 diff --git a/ssl/ssl_x509.cc b/ssl/ssl_x509.cc
-index 7d87214bd..44b76b39a 100644
+index cbaf7f425..345153ef0 100644
 --- a/ssl/ssl_x509.cc
 +++ b/ssl/ssl_x509.cc
-@@ -50,13 +50,15 @@ static void check_ssl_ctx_x509_method(const SSLContext *ctx) {
+@@ -49,16 +49,18 @@ static void check_ssl_ctx_x509_method(const SSLContext *ctx) {
+ // x509_to_buffer returns a `CRYPTO_BUFFER` that contains the serialised
  // contents of `x509`.
- static UniquePtr<CRYPTO_BUFFER> x509_to_buffer(X509 *x509) {
+ static UniquePtr<CRYPTO_BUFFER> x509_to_buffer(const X509 *x509) {
 +  if (x509 == nullptr) {
 +    OPENSSL_PUT_ERROR(SSL, ERR_R_PASSED_NULL_PARAMETER);
 +    return nullptr;
@@ -64,3 +67,5 @@ index 7d87214bd..44b76b39a 100644
 -  return buffer;
 +  return UniquePtr<CRYPTO_BUFFER>(CRYPTO_BUFFER_new(buf, cert_len, nullptr));
  }
+ 
+ static void ssl_crypto_x509_cert_flush_cached_leaf(CERT *cert) {

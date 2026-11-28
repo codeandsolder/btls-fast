@@ -31,57 +31,57 @@ crypto/obj/objects.go.
  7 files changed, 206 insertions(+), 2 deletions(-)
 
 diff --git a/crypto/obj/obj_dat.h b/crypto/obj/obj_dat.h
-index f35a79e0b..13be069ed 100644
+index 68e96b925..df1b9fbae 100644
 --- a/crypto/obj/obj_dat.h
 +++ b/crypto/obj/obj_dat.h
 @@ -16,7 +16,7 @@
  
  
  BSSL_NAMESPACE_BEGIN
--#define NUM_NID 982
-+#define NUM_NID 984
+-#define NUM_NID 980
++#define NUM_NID 982
  
  static const uint8_t kObjectData[] = {
      /* NID_rsadsi */
-@@ -8881,6 +8881,8 @@ static const ASN1_OBJECT kObjects[NUM_NID] = {
-      &kObjectData[6280], 0},
-     {"id-hash-slh-dsa-sha2-128s-with-sha256", "SLH-DSA-SHA2-128s-WITH-SHA256",
-      NID_SLH_DSA_SHA2_128s_WITH_SHA256, 9, &kObjectData[6289], 0},
+@@ -8874,6 +8874,8 @@ static const ASN1_OBJECT kObjects[NUM_NID] = {
+      NID_pe_mtcCertificationAuthority_SHA256, 8, &kObjectData[6284], 0},
+     {"P256Kyber768Draft00", "P256Kyber768Draft00", NID_P256Kyber768Draft00, 0,
+      NULL, 0},
 +    {"ffdhe2048", "ffdhe2048", NID_ffdhe2048, 0, NULL, 0},
 +    {"ffdhe3072", "ffdhe3072", NID_ffdhe3072, 0, NULL, 0},
  };
  
  static const uint16_t kNIDsInShortNameOrder[] = {
-@@ -9228,6 +9230,8 @@ static const uint16_t kNIDsInShortNameOrder[] = {
+@@ -9221,6 +9223,8 @@ static const uint16_t kNIDsInShortNameOrder[] = {
      372 /* extendedStatus */,
      867 /* facsimileTelephoneNumber */,
      462 /* favouriteDrink */,
-+    982 /* ffdhe2048 */,
-+    983 /* ffdhe3072 */,
++    980 /* ffdhe2048 */,
++    981 /* ffdhe3072 */,
      857 /* freshestCRL */,
      453 /* friendlyCountry */,
      490 /* friendlyCountryName */,
-@@ -10214,6 +10218,8 @@ static const uint16_t kNIDsInLongNameOrder[] = {
+@@ -10207,6 +10211,8 @@ static const uint16_t kNIDsInLongNameOrder[] = {
      56 /* extendedCertificateAttributes */,
      867 /* facsimileTelephoneNumber */,
      462 /* favouriteDrink */,
-+    982 /* ffdhe2048 */,
-+    983 /* ffdhe3072 */,
++    980 /* ffdhe2048 */,
++    981 /* ffdhe3072 */,
      453 /* friendlyCountry */,
      490 /* friendlyCountryName */,
      156 /* friendlyName */,
 diff --git a/crypto/obj/obj_mac.num b/crypto/obj/obj_mac.num
-index 4a0e651dc..98df4f3f6 100644
+index 061c65621..1d4198f6a 100644
 --- a/crypto/obj/obj_mac.num
 +++ b/crypto/obj/obj_mac.num
-@@ -966,3 +966,5 @@ pe_mtcCertificationAuthority_draft		978
- SLH_DSA_SHA2_128s		979
- SLH_DSA_SHAKE_256f		980
- SLH_DSA_SHA2_128s_WITH_SHA256		981
-+ffdhe2048		982
-+ffdhe3072		983
+@@ -966,3 +966,5 @@ alg_mtcProof		976
+ rdna_trustAnchorID		977
+ pe_mtcCertificationAuthority_SHA256		978
+ P256Kyber768Draft00		979
++ffdhe2048		980
++ffdhe3072		981
 diff --git a/crypto/obj/objects.txt b/crypto/obj/objects.txt
-index 32ae303c7..f3c3087b5 100644
+index a646f0acc..fecbf5203 100644
 --- a/crypto/obj/objects.txt
 +++ b/crypto/obj/objects.txt
 @@ -1346,6 +1346,10 @@ secg-scheme 14 3 : dhSinglePass-cofactorDH-sha512kdf-scheme
@@ -96,38 +96,38 @@ index 32ae303c7..f3c3087b5 100644
  # See draft-irtf-cfrg-concrete-hybrid-kems.
   : X-Wing
 diff --git a/include/openssl/nid.h b/include/openssl/nid.h
-index 584d139f9..bc59b69d2 100644
+index 35b6e810d..0425403a9 100644
 --- a/include/openssl/nid.h
 +++ b/include/openssl/nid.h
-@@ -5556,6 +5556,12 @@ extern "C" {
- #define OBJ_ENC_SLH_DSA_SHA2_128s_WITH_SHA256 \
-   0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x23
+@@ -5555,6 +5555,12 @@ extern "C" {
+ #define SN_P256Kyber768Draft00 "P256Kyber768Draft00"
+ #define NID_P256Kyber768Draft00 979
  
 +#define SN_ffdhe2048 "ffdhe2048"
-+#define NID_ffdhe2048 982
++#define NID_ffdhe2048 980
 +
 +#define SN_ffdhe3072 "ffdhe3072"
-+#define NID_ffdhe3072 983
++#define NID_ffdhe3072 981
 +
  
  #if defined(__cplusplus)
  } /* extern C */
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index a13db1400..1befe8928 100644
+index 4d32114c9..dac1c61d3 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -2729,6 +2729,9 @@ OPENSSL_EXPORT size_t SSL_CTX_get_num_tickets(const SSL_CTX *ctx);
+@@ -2734,6 +2734,9 @@ OPENSSL_EXPORT size_t SSL_CTX_get_num_tickets(const SSL_CTX *ctx);
  #define SSL_GROUP_MLKEM1024 0x0202
  #define SSL_GROUP_P256_KYBER768_DRAFT00 0xfe32
  
 +#define SSL_GROUP_FFDHE2048 256
 +#define SSL_GROUP_FFDHE3072 257
 +
- // SSL_CTX_set1_group_ids sets the preferred groups for `ctx` to `group_ids`.
- // Each element of `group_ids` should be a unique one of the `SSL_GROUP_*`
- // constants. If `group_ids` is empty, a default list will be set instead. It
+ // By default, a client will send both a non post-quantum and a post-quantum
+ // keyshare if available.
+ //
 diff --git a/ssl/internal.h b/ssl/internal.h
-index 57fffadde..3281901f7 100644
+index 0872532eb..8496a3cf5 100644
 --- a/ssl/internal.h
 +++ b/ssl/internal.h
 @@ -952,7 +952,7 @@ struct NamedGroup {

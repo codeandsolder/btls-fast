@@ -27,7 +27,7 @@ accepted.
  2 files changed, 16 insertions(+), 28 deletions(-)
 
 diff --git a/ssl/ssl_privkey.cc b/ssl/ssl_privkey.cc
-index 2e04fa4a5..af40dd514 100644
+index 79e4fe04b..e856d80d4 100644
 --- a/ssl/ssl_privkey.cc
 +++ b/ssl/ssl_privkey.cc
 @@ -573,24 +573,9 @@ int SSL_is_signature_algorithm_rsa_pss(uint16_t sigalg) {
@@ -59,10 +59,10 @@ index 2e04fa4a5..af40dd514 100644
  }
  
 diff --git a/ssl/ssl_test.cc b/ssl/ssl_test.cc
-index 97fe4f54d..aee4cd7b9 100644
+index 831f1b0bf..ffbfe0f07 100644
 --- a/ssl/ssl_test.cc
 +++ b/ssl/ssl_test.cc
-@@ -7397,7 +7397,9 @@ TEST(SSLTest, SigAlgs) {
+@@ -7238,7 +7238,9 @@ TEST(SSLTest, SigAlgs) {
        {{1}, false, {}},
        {{1, 2, 3}, false, {}},
        {{NID_sha256, EVP_PKEY_ED25519}, false, {}},
@@ -73,7 +73,7 @@ index 97fe4f54d..aee4cd7b9 100644
        {{NID_sha256, EVP_PKEY_ML_DSA_44}, false, {}},
  
        {{NID_sha256, EVP_PKEY_RSA}, true, {SSL_SIGN_RSA_PKCS1_SHA256}},
-@@ -7452,8 +7454,13 @@ TEST(SSLTest, SigAlgsList) {
+@@ -7293,8 +7295,13 @@ TEST(SSLTest, SigAlgsList) {
        {":RSA+SHA256+:", false, {}},
        {"!", false, {}},
        {"\x01", false, {}},
@@ -89,7 +89,7 @@ index 97fe4f54d..aee4cd7b9 100644
  
        {"RSA+SHA256", true, {SSL_SIGN_RSA_PKCS1_SHA256}},
        {"RSA+SHA256:ed25519",
-@@ -11293,14 +11300,10 @@ TEST(SSLTest, InvalidSignatureAlgorithm) {
+@@ -11051,14 +11058,10 @@ TEST(SSLTest, InvalidSignatureAlgorithm) {
  
    static const uint16_t kDuplicatePrefs[] = {SSL_SIGN_RSA_PKCS1_SHA256,
                                               SSL_SIGN_RSA_PKCS1_SHA256};

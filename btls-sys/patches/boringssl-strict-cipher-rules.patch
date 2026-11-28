@@ -1,8 +1,9 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index 4efb0b4ab..9142a59ca 100644
+index 2ae32f9f3..990fa857a 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -1902,5 +1902,6 @@ OPENSSL_EXPORT size_t SSL_get_all_standard_cipher_names(const char **out,
+@@ -1902,7 +1902,8 @@ OPENSSL_EXPORT size_t SSL_get_all_standard_cipher_names(const char **out,
+ 
  // SSL_CTX_set_strict_cipher_list configures the cipher list for `ctx`,
  // evaluating `str` as a cipher string and returning error if `str` contains
 -// anything meaningless. It returns one on success and zero on failure.
@@ -10,7 +11,9 @@ index 4efb0b4ab..9142a59ca 100644
 +// success and zero on failure, leaving the previous list unchanged.
  OPENSSL_EXPORT int SSL_CTX_set_strict_cipher_list(SSL_CTX *ctx,
                                                    const char *str);
-@@ -1915,5 +1916,6 @@ OPENSSL_EXPORT int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *str);
+ 
+@@ -1915,7 +1916,8 @@ OPENSSL_EXPORT int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *str);
+ 
  // SSL_set_strict_cipher_list configures the cipher list for `ssl`, evaluating
  // `str` as a cipher string and returning error if `str` contains anything
 -// meaningless. It returns one on success and zero on failure.
@@ -18,11 +21,13 @@ index 4efb0b4ab..9142a59ca 100644
 +// zero on failure, leaving the previous list unchanged.
  OPENSSL_EXPORT int SSL_set_strict_cipher_list(SSL *ssl, const char *str);
  
+ // SSL_set_cipher_list configures the cipher list for `ssl`, evaluating `str` as
 diff --git a/ssl/ssl_cipher.cc b/ssl/ssl_cipher.cc
-index 9c5f2270e..86c693664 100644
+index c6e00fb22..8ce2f6585 100644
 --- a/ssl/ssl_cipher.cc
 +++ b/ssl/ssl_cipher.cc
-@@ -1237,4 +1237,8 @@ static bool ssl_cipher_process_rulestr(const char *rule_str,
+@@ -1234,6 +1234,10 @@ static bool ssl_cipher_process_rulestr(const char *rule_str,
+         for (const SSL_CIPHER &cipher : kCiphers) {
            if (rule_equals(cipher.name, buf, buf_len) ||
                rule_equals(cipher.standard_name, buf, buf_len)) {
 +            if (strict && SSL_CIPHER_get_min_version(&cipher) >= TLS1_3_VERSION) {
@@ -31,7 +36,9 @@ index 9c5f2270e..86c693664 100644
 +            }
              cipher_id = cipher.protocol_id;
              break;
-@@ -1291,4 +1295,8 @@ static bool ssl_cipher_process_rulestr(const char *rule_str,
+           }
+@@ -1291,6 +1295,10 @@ static bool ssl_cipher_process_rulestr(const char *rule_str,
+         OPENSSL_PUT_ERROR(SSL, SSL_R_INVALID_COMMAND);
          return false;
        }
 +      if (strict && *l != '\0' && !is_cipher_list_separator(*l, strict)) {
@@ -40,7 +47,9 @@ index 9c5f2270e..86c693664 100644
 +      }
        if (!ssl_cipher_strength_sort(head_p, tail_p)) {
          return false;
-@@ -1454,9 +1462,11 @@ bool ssl_create_cipher_list(UniquePtr<SSLCipherPreferenceList> *out_cipher_list,
+       }
+@@ -1454,11 +1462,13 @@ bool ssl_create_cipher_list(UniquePtr<SSLCipherPreferenceList> *out_cipher_list,
+     return false;
    }
  
 -  *out_cipher_list = std::move(pref_list);
@@ -57,11 +66,13 @@ index 9c5f2270e..86c693664 100644
 +  if (empty) {
      OPENSSL_PUT_ERROR(SSL, SSL_R_NO_CIPHER_MATCH);
      return false;
+   }
 diff --git a/ssl/ssl_test.cc b/ssl/ssl_test.cc
-index ced8b9a57..2031d3810 100644
+index 53f799a2e..e48f34306 100644
 --- a/ssl/ssl_test.cc
 +++ b/ssl/ssl_test.cc
-@@ -311,8 +311,5 @@ static const CipherTest kCipherTests[] = {
+@@ -310,10 +310,7 @@ static const CipherTest kCipherTests[] = {
+         },
          false,
      },
 -    // Additional masks after @STRENGTH get silently discarded.
@@ -71,21 +82,27 @@ index ced8b9a57..2031d3810 100644
 +    // Additional masks after @STRENGTH are only ignored in lax mode.
      {
          "ECDHE-RSA-AES128-GCM-SHA256:"
-@@ -323,5 +320,5 @@ static const CipherTest kCipherTests[] = {
+         "ECDHE-RSA-AES256-GCM-SHA384:"
+@@ -322,7 +319,7 @@ static const CipherTest kCipherTests[] = {
+             {SSL_CIPHER_ECDHE_RSA_WITH_AES_256_GCM_SHA384, 0},
              {SSL_CIPHER_ECDHE_RSA_WITH_AES_128_GCM_SHA256, 0},
          },
 -        false,
 +        true,
      },
      {
-@@ -335,5 +332,5 @@ static const CipherTest kCipherTests[] = {
+         "ECDHE-RSA-AES128-GCM-SHA256:"
+@@ -334,7 +331,7 @@ static const CipherTest kCipherTests[] = {
+             {SSL_CIPHER_ECDHE_RSA_WITH_AES_128_GCM_SHA256, 0},
              {SSL_CIPHER_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, 0},
          },
 -        false,
 +        true,
      },
      // Exact ciphers may not be used in multi-part rules; they are treated
-@@ -7362,4 +7359,14 @@ TEST(SSLTest, EmptyCipherList) {
+     // as unknown aliases.
+@@ -7415,6 +7412,16 @@ TEST(SSLTest, EmptyCipherList) {
+   // Initially, the cipher list is not empty.
    EXPECT_NE(0u, sk_SSL_CIPHER_num(SSL_CTX_get_ciphers(ctx.get())));
  
 +  // Strict failures leave the previous list in place.
@@ -100,3 +117,4 @@ index ced8b9a57..2031d3810 100644
 +
    // Configuring the empty cipher list fails.
    EXPECT_FALSE(SSL_CTX_set_cipher_list(ctx.get(), ""));
+   ERR_clear_error();

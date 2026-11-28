@@ -37,10 +37,10 @@ ext_pre_shared_key_clienthello_length() that upstream eae46df1e removed.
  13 files changed, 1243 insertions(+), 3 deletions(-)
 
 diff --git a/build.json b/build.json
-index 75a7d697a..e120a1ede 100644
+index 4999f1ed8..8bf8ead49 100644
 --- a/build.json
 +++ b/build.json
-@@ -1034,6 +1034,7 @@
+@@ -1179,6 +1179,7 @@
          "srcs": [
              "crypto/test/gtest_main.cc",
              "ssl/delegated_credentials_test.cc",
@@ -49,10 +49,10 @@ index 75a7d697a..e120a1ede 100644
              "ssl/span_test.cc",
              "ssl/ssl_c_test.c",
 diff --git a/gen/sources.bzl b/gen/sources.bzl
-index 09ca784dd..ce49b0181 100644
+index cbfc234e4..d4fc868ff 100644
 --- a/gen/sources.bzl
 +++ b/gen/sources.bzl
-@@ -3015,6 +3015,7 @@ ssl_internal_headers = [
+@@ -3051,6 +3051,7 @@ ssl_internal_headers = [
  ssl_test_sources = [
      "crypto/test/gtest_main.cc",
      "ssl/delegated_credentials_test.cc",
@@ -61,10 +61,10 @@ index 09ca784dd..ce49b0181 100644
      "ssl/span_test.cc",
      "ssl/ssl_c_test.c",
 diff --git a/gen/sources.cmake b/gen/sources.cmake
-index 07dd235a0..37544caad 100644
+index ded101fd4..a75343a3c 100644
 --- a/gen/sources.cmake
 +++ b/gen/sources.cmake
-@@ -3091,6 +3091,7 @@ set(
+@@ -3127,6 +3127,7 @@ set(
  
    crypto/test/gtest_main.cc
    ssl/delegated_credentials_test.cc
@@ -73,10 +73,10 @@ index 07dd235a0..37544caad 100644
    ssl/span_test.cc
    ssl/ssl_c_test.c
 diff --git a/gen/sources.gni b/gen/sources.gni
-index 15511bad0..522967c7d 100644
+index 15e75ff6f..88c632bde 100644
 --- a/gen/sources.gni
 +++ b/gen/sources.gni
-@@ -3015,6 +3015,7 @@ ssl_internal_headers = [
+@@ -3051,6 +3051,7 @@ ssl_internal_headers = [
  ssl_test_sources = [
    "crypto/test/gtest_main.cc",
    "ssl/delegated_credentials_test.cc",
@@ -85,10 +85,10 @@ index 15511bad0..522967c7d 100644
    "ssl/span_test.cc",
    "ssl/ssl_c_test.c",
 diff --git a/gen/sources.json b/gen/sources.json
-index 58f555a18..295aa369b 100644
+index 7cf60634a..ecf38ccd1 100644
 --- a/gen/sources.json
 +++ b/gen/sources.json
-@@ -3000,6 +3000,7 @@
+@@ -3036,6 +3036,7 @@
      "srcs": [
        "crypto/test/gtest_main.cc",
        "ssl/delegated_credentials_test.cc",
@@ -97,10 +97,10 @@ index 58f555a18..295aa369b 100644
        "ssl/span_test.cc",
        "ssl/ssl_c_test.c",
 diff --git a/gen/sources.mk b/gen/sources.mk
-index e06c9443a..6b825a45a 100644
+index 4475d87b5..efd321a95 100644
 --- a/gen/sources.mk
 +++ b/gen/sources.mk
-@@ -2978,6 +2978,7 @@ boringssl_ssl_internal_headers := \
+@@ -3014,6 +3014,7 @@ boringssl_ssl_internal_headers := \
  boringssl_ssl_test_sources := \
    crypto/test/gtest_main.cc \
    ssl/delegated_credentials_test.cc \
@@ -109,10 +109,10 @@ index e06c9443a..6b825a45a 100644
    ssl/span_test.cc \
    ssl/ssl_c_test.c \
 diff --git a/include/openssl/base.h b/include/openssl/base.h
-index 53aa88dbd..2545eff91 100644
+index 39afcde3e..382447e32 100644
 --- a/include/openssl/base.h
 +++ b/include/openssl/base.h
-@@ -339,6 +339,9 @@ typedef struct ssl_cipher_st SSL_CIPHER;
+@@ -340,6 +340,9 @@ typedef struct ssl_cipher_st SSL_CIPHER;
  typedef struct ssl_credential_st SSL_CREDENTIAL;
  typedef struct ssl_ctx_st SSL_CTX;
  typedef struct ssl_early_callback_ctx SSL_CLIENT_HELLO;
@@ -123,10 +123,10 @@ index 53aa88dbd..2545eff91 100644
  typedef struct ssl_method_st SSL_METHOD;
  typedef struct ssl_private_key_method_st SSL_PRIVATE_KEY_METHOD;
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index 437083604..6f5d90f62 100644
+index 467bde40e..d74e22ef8 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -4827,6 +4827,111 @@ OPENSSL_EXPORT void SSL_set_enable_ech_grease(SSL *ssl, int enable);
+@@ -4902,6 +4902,111 @@ OPENSSL_EXPORT void SSL_set_enable_ech_grease(SSL *ssl, int enable);
  // ECH.
  OPENSSL_EXPORT void SSL_set_reject_unusable_ech_config(SSL *ssl, int enable);
  
@@ -1128,7 +1128,7 @@ index 000000000..cbceac57f
 +}  // namespace
 +BSSL_NAMESPACE_END
 diff --git a/ssl/encrypted_client_hello.cc b/ssl/encrypted_client_hello.cc
-index cc75a744d..31f494194 100644
+index a8bec51d4..086fac030 100644
 --- a/ssl/encrypted_client_hello.cc
 +++ b/ssl/encrypted_client_hello.cc
 @@ -734,7 +734,12 @@ static size_t random_size(size_t min, size_t max) {
@@ -1347,10 +1347,10 @@ index cc75a744d..31f494194 100644
                               size_t ech_config_list_len) {
    auto *ssl_impl = FromOpaque(ssl);
 diff --git a/ssl/extensions.cc b/ssl/extensions.cc
-index 60669028f..1c115b859 100644
+index 9cf606059..247fa5490 100644
 --- a/ssl/extensions.cc
 +++ b/ssl/extensions.cc
-@@ -4649,6 +4649,13 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
+@@ -4656,6 +4656,13 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
    size_t msg_len = SSL3_HM_HEADER_LENGTH + CBB_len(out);
    assert(out_encoded == nullptr);  // Only ClientHelloInner needs two outputs.
    SSLImpl *const ssl = hs->ssl;
@@ -1364,7 +1364,7 @@ index 60669028f..1c115b859 100644
    CBB extensions;
    if (!CBB_add_u16_length_prefixed(out, &extensions)) {
      OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
-@@ -4668,6 +4675,8 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
+@@ -4675,6 +4682,8 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
    }
  
    bool last_was_empty = false;
@@ -1373,7 +1373,7 @@ index 60669028f..1c115b859 100644
    for (size_t unpermuted = 0; unpermuted < kNumExtensions; unpermuted++) {
      size_t i = hs->extension_permutation.empty()
                     ? unpermuted
-@@ -4679,6 +4688,14 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
+@@ -4686,6 +4695,14 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
        continue;
      }
      const size_t len_before = CBB_len(&extensions);
@@ -1388,7 +1388,7 @@ index 60669028f..1c115b859 100644
      if (!kExtensions[i].add_clienthello(hs, &extensions, &extensions, type)) {
        OPENSSL_PUT_ERROR(SSL, SSL_R_ERROR_ADDING_EXTENSION);
        ERR_add_error_dataf("extension %u", (unsigned)kExtensions[i].value);
-@@ -4707,6 +4724,37 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
+@@ -4714,6 +4731,37 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
    // bugs. We also apply this padding to ClientHelloOuter, to keep the wire
    // images aligned.
    size_t psk_len = ext_pre_shared_key_clienthello_length(hs, type);
@@ -1427,7 +1427,7 @@ index 60669028f..1c115b859 100644
        !ssl->s3->used_hello_retry_request) {
      msg_len += 2 /* length prefix */ + CBB_len(&extensions) + psk_len;
 diff --git a/ssl/handshake.cc b/ssl/handshake.cc
-index 6aa132769..3005c4ea5 100644
+index d2b22b542..069615c2b 100644
 --- a/ssl/handshake.cc
 +++ b/ssl/handshake.cc
 @@ -35,6 +35,7 @@ SSL_HANDSHAKE::SSL_HANDSHAKE(SSLImpl *ssl_arg)
@@ -1439,10 +1439,10 @@ index 6aa132769..3005c4ea5 100644
        ech_authenticated_reject(false),
        scts_requested(false),
 diff --git a/ssl/internal.h b/ssl/internal.h
-index 61f57f57f..db4d555f4 100644
+index 049ff4273..d3b23d06c 100644
 --- a/ssl/internal.h
 +++ b/ssl/internal.h
-@@ -1490,6 +1490,13 @@ size_t ssl_ech_extension_body_length(const EVP_HPKE_AEAD *aead, size_t enc_len,
+@@ -1489,6 +1489,13 @@ size_t ssl_ech_extension_body_length(const EVP_HPKE_AEAD *aead, size_t enc_len,
  // must already be computed.
  bool ssl_encrypt_client_hello(SSL_HANDSHAKE *hs, Span<const uint8_t> enc);
  
@@ -1456,7 +1456,7 @@ index 61f57f57f..db4d555f4 100644
  
  // Credentials.
  
-@@ -2111,6 +2118,9 @@ struct SSL_HANDSHAKE {
+@@ -2053,6 +2060,9 @@ struct SSL_HANDSHAKE {
    // and will influence the (real or predicted) handshake on match.
    UniquePtr<SSL_HANDSHAKE_HINTS> provided_hints;
  
@@ -1466,7 +1466,7 @@ index 61f57f57f..db4d555f4 100644
    // ech_is_inner, on the server, indicates whether the ClientHello contained an
    // inner ECH extension.
    bool ech_is_inner : 1;
-@@ -3693,6 +3703,11 @@ struct SSL_CONFIG {
+@@ -3632,6 +3642,11 @@ struct SSL_CONFIG {
    // types from the configured credential list.
    InplaceVector<uint8_t, kNumCertTypes> available_client_cert_types;
  
@@ -1478,7 +1478,7 @@ index 61f57f57f..db4d555f4 100644
    // ech_grease_enabled controls whether ECH GREASE may be sent in the
    // ClientHello.
    bool ech_grease_enabled : 1;
-@@ -4274,6 +4289,12 @@ class SSLContext : public ssl_ctx_st, public RefCounted<SSLContext> {
+@@ -4207,6 +4222,12 @@ class SSLContext : public ssl_ctx_st, public RefCounted<SSLContext> {
  
    // Default values used when no per-SSL value is defined follow
  

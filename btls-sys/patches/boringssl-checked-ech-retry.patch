@@ -1,8 +1,10 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index b0c421203..c81312548 100644
+index 16f6eb963..0a170828e 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -5152,7 +5152,6 @@ OPENSSL_EXPORT void SSL_get0_ech_name_override(const SSL *ssl,
+@@ -5170,11 +5170,10 @@ OPENSSL_EXPORT void SSL_get0_ech_name_override(const SSL *ssl,
+ // `SSL_set1_ech_config_list`. If the result is empty, the server has rolled
+ // back ECH support, and the caller should retry without ECH.
  //
 -// This function must only be called in response to an `SSL_R_ECH_REJECTED`
 -// error code. Calling this function on `ssl`s that have not authenticated the
@@ -14,16 +16,22 @@ index b0c421203..c81312548 100644
 +// sets the outputs to NULL and zero. Callers must check the return value.
 +OPENSSL_EXPORT int SSL_get0_ech_retry_configs(
      const SSL *ssl, const uint8_t **out_retry_configs,
+     size_t *out_retry_configs_len);
+ 
 diff --git a/ssl/encrypted_client_hello.cc b/ssl/encrypted_client_hello.cc
-index 31f494194..31a8b94ee 100644
+index 086fac030..632e78113 100644
 --- a/ssl/encrypted_client_hello.cc
 +++ b/ssl/encrypted_client_hello.cc
-@@ -1122,3 +1122,3 @@ void SSL_get0_ech_name_override(const SSL *ssl, const char **out_name,
+@@ -1120,27 +1120,20 @@ void SSL_get0_ech_name_override(const SSL *ssl, const char **out_name,
+   }
+ }
  
 -void SSL_get0_ech_retry_configs(const SSL *ssl,
 +int SSL_get0_ech_retry_configs(const SSL *ssl,
                                  const uint8_t **out_retry_configs,
-@@ -1128,13 +1128,5 @@ void SSL_get0_ech_retry_configs(const SSL *ssl,
+                                 size_t *out_retry_configs_len) {
+   const auto *ssl_impl = FromOpaque(ssl);
+   const SSL_HANDSHAKE *hs = ssl_impl->s3->hs.get();
    if (!hs || !hs->ech_authenticated_reject) {
 -    // It is an error to call this function except in response to
 -    // `SSL_R_ECH_REJECTED`. Returning an empty string risks the caller
@@ -40,15 +48,20 @@ index 31f494194..31a8b94ee 100644
 +    *out_retry_configs_len = 0;
 +    return 0;
    }
-@@ -1143,2 +1135,3 @@ void SSL_get0_ech_retry_configs(const SSL *ssl,
+ 
+   *out_retry_configs = hs->ech_retry_configs.data();
    *out_retry_configs_len = hs->ech_retry_configs.size();
 +  return 1;
  }
+ 
+ int SSL_marshal_ech_config(uint8_t **out, size_t *out_len, uint8_t config_id,
 diff --git a/ssl/test/bssl_shim.cc b/ssl/test/bssl_shim.cc
 index 6c813d455..63ecb5370 100644
 --- a/ssl/test/bssl_shim.cc
 +++ b/ssl/test/bssl_shim.cc
-@@ -1019,3 +1019,8 @@ static bool DoConnection(bssl::UniquePtr<SSL_SESSION> *out_session,
+@@ -1017,7 +1017,12 @@ static bool DoConnection(bssl::UniquePtr<SSL_SESSION> *out_session,
+     }
+     const uint8_t *retry_configs;
      size_t retry_configs_len;
 -    SSL_get0_ech_retry_configs(ssl.get(), &retry_configs, &retry_configs_len);
 +    if (!SSL_get0_ech_retry_configs(ssl.get(), &retry_configs,
@@ -58,3 +71,5 @@ index 6c813d455..63ecb5370 100644
 +      return false;
 +    }
      if (bssl::Span(retry_configs, retry_configs_len) != expected) {
+       fprintf(stderr, "ECH retry configs did not match expectations.\n");
+       // Clear the error queue. Otherwise `SSL_R_ECH_REJECTED` will be printed

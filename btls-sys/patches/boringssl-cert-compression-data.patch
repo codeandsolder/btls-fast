@@ -1,8 +1,9 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index 30de8343b..ed08215c4 100644
+index c167db438..8d8e2d22b 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -3885,4 +3885,23 @@ OPENSSL_EXPORT int SSL_CTX_add_cert_compression_alg(
+@@ -3903,6 +3903,25 @@ OPENSSL_EXPORT int SSL_CTX_add_cert_compression_alg(
+     ssl_cert_decompression_func_t decompress);
  
  
 +// The data-aware callbacks have the same contracts as the callbacks above,
@@ -26,29 +27,35 @@ index 30de8343b..ed08215c4 100644
 +
  // Next protocol negotiation.
  //
+ // The NPN extension (draft-agl-tls-nextprotoneg-03) is the predecessor to ALPN
 diff --git a/ssl/extensions.cc b/ssl/extensions.cc
-index 1c115b859..8b600c316 100644
+index 247fa5490..784dc2810 100644
 --- a/ssl/extensions.cc
 +++ b/ssl/extensions.cc
-@@ -3356,5 +3356,5 @@ static bool cert_compression_add_clienthello(const SSL_HANDSHAKE *hs, CBB *out,
+@@ -3362,7 +3362,7 @@ static bool cert_compression_add_clienthello(const SSL_HANDSHAKE *hs, CBB *out,
+   CBB contents, algs;
  
    for (const auto &alg : hs->ssl->ctx->cert_compression_algs) {
 -    if (alg.decompress == nullptr) {
 +    if (!alg.CanDecompress()) {
        continue;
      }
-@@ -3424,5 +3424,5 @@ static bool cert_compression_parse_clienthello(SSL_HANDSHAKE *hs,
+ 
+@@ -3430,7 +3430,7 @@ static bool cert_compression_parse_clienthello(SSL_HANDSHAKE *hs,
+ 
      for (size_t i = 0; i < num_algs; i++) {
        const auto &alg = ctx->cert_compression_algs[i];
 -      if (alg.alg_id == alg_id && alg.compress != nullptr) {
 +      if (alg.alg_id == alg_id && alg.CanCompress()) {
          if (i < best_index) {
            best_index = i;
+         }
 diff --git a/ssl/internal.h b/ssl/internal.h
-index aba0b4565..09c255ae9 100644
+index 7558f3f35..201a9eeab 100644
 --- a/ssl/internal.h
 +++ b/ssl/internal.h
-@@ -2951,5 +2951,27 @@ struct CertCompressionAlg {
+@@ -2889,7 +2889,29 @@ struct CertCompressionAlg {
+ 
    ssl_cert_compression_func_t compress = nullptr;
    ssl_cert_decompression_func_t decompress = nullptr;
 +  ssl_cert_compression_with_data_func_t compress_with_data = nullptr;
@@ -76,11 +83,13 @@ index aba0b4565..09c255ae9 100644
 +  }
  };
  
+ // TODO(crbug.com/565766495): Switch this to `SSLSession`. bssl_shim calls
 diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
-index 394115665..359dff5a2 100644
+index 8041bdcdd..28a9c456a 100644
 --- a/ssl/ssl_lib.cc
 +++ b/ssl/ssl_lib.cc
-@@ -2622,21 +2622,57 @@ void SSL_set_alps_use_new_codepoint(SSL *ssl, int use_new) {
+@@ -2606,23 +2606,59 @@ void SSL_set_alps_use_new_codepoint(SSL *ssl, int use_new) {
+   ssl_impl->config->alps_use_new_codepoint = !!use_new;
  }
  
 -int SSL_CTX_add_cert_compression_alg(SSL_CTX *ctx, uint16_t alg_id,
@@ -148,11 +157,13 @@ index 394115665..359dff5a2 100644
 +  return 1;
  }
  
+ void SSL_CTX_set_tls_channel_id_enabled(SSL_CTX *ctx, int enabled) {
 diff --git a/ssl/tls13_both.cc b/ssl/tls13_both.cc
 index 87f6b9c57..6857916d6 100644
 --- a/ssl/tls13_both.cc
 +++ b/ssl/tls13_both.cc
-@@ -131,13 +131,16 @@ bool tls13_process_certificate(SSL_HANDSHAKE *hs, const SSLMessage &msg,
+@@ -130,15 +130,18 @@ bool tls13_process_certificate(SSL_HANDSHAKE *hs, const SSLMessage &msg,
+       return false;
      }
  
 -    ssl_cert_decompression_func_t decompress = nullptr;
@@ -173,14 +184,18 @@ index 87f6b9c57..6857916d6 100644
 +    if (algorithm == nullptr || !algorithm->CanDecompress()) {
        ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_ILLEGAL_PARAMETER);
        OPENSSL_PUT_ERROR(SSL, SSL_R_UNKNOWN_CERT_COMPRESSION_ALG);
-@@ -147,5 +150,5 @@ bool tls13_process_certificate(SSL_HANDSHAKE *hs, const SSLMessage &msg,
+       ERR_add_error_dataf("alg=%d", static_cast<int>(alg_id));
+@@ -146,7 +149,7 @@ bool tls13_process_certificate(SSL_HANDSHAKE *hs, const SSLMessage &msg,
+     }
  
      CRYPTO_BUFFER *decompressed_ptr = nullptr;
 -    if (!decompress(ssl, &decompressed_ptr, uncompressed_len,
 +    if (!algorithm->Decompress(ssl, &decompressed_ptr, uncompressed_len,
                      CBS_data(&compressed), CBS_len(&compressed))) {
        ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_DECODE_ERROR);
-@@ -582,6 +585,7 @@ bool tls13_add_certificate(SSL_HANDSHAKE *hs) {
+       OPENSSL_PUT_ERROR(SSL, SSL_R_CERT_DECOMPRESSION_FAILED);
+@@ -581,15 +584,16 @@ bool tls13_add_certificate(SSL_HANDSHAKE *hs) {
+     return false;
    }
  
 +  auto compression_ctx = UpRef(ssl->ctx);
@@ -189,17 +204,21 @@ index 87f6b9c57..6857916d6 100644
 +  for (const auto &candidate : compression_ctx->cert_compression_algs) {
      if (candidate.alg_id == hs->cert_compression_alg_id) {
        alg = &candidate;
-@@ -590,5 +594,5 @@ bool tls13_add_certificate(SSL_HANDSHAKE *hs) {
+       break;
+     }
    }
  
 -  if (alg == nullptr || alg->compress == nullptr) {
 +  if (alg == nullptr || !alg->CanCompress()) {
      OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
      return false;
-@@ -617,5 +621,5 @@ bool tls13_add_certificate(SSL_HANDSHAKE *hs) {
+   }
+@@ -616,7 +620,7 @@ bool tls13_add_certificate(SSL_HANDSHAKE *hs) {
+       return false;
      }
    } else {
 -    if (!alg->compress(ssl, &compressed, msg.data(), msg.size())) {
 +    if (!alg->Compress(ssl, &compressed, msg.data(), msg.size())) {
        OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
        return false;
+     }
