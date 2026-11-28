@@ -41,3 +41,4 @@ always boringssl-checked-ech-retry.patch
 always boringssl-checked-session-install.patch
 always boringssl-stable-session-view.patch
 always boringssl-immutable-handshake-role.patch
+always boringssl-context-owned-session-cache.patch
