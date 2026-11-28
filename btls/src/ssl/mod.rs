@@ -2249,25 +2249,12 @@ impl SslContextBuilder {
         }
     }
 
-    /// Set's whether the context should enable GREASE.
+    /// Sets whether the context should enable GREASE, including signature algorithms.
     #[corresponds(SSL_CTX_set_grease_enabled)]
     pub fn set_grease_enabled(&mut self, enabled: bool) {
         // SAFETY: The exclusively borrowed context receives an integer flag,
         // converted without a lossy cast from the Rust boolean.
         unsafe { ffi::SSL_CTX_set_grease_enabled(self.as_ptr(), c_int::from(enabled)) }
-    }
-
-    /// Sets whether the context should include a GREASE value in `signature_algorithms`
-    /// extensions when sending ClientHello.
-    ///
-    /// See [RFC 8701].
-    ///
-    /// [RFC 8701]: https://www.rfc-editor.org/rfc/rfc8701.html
-    #[corresponds(SSL_CTX_set_grease_sigalgs_enabled)]
-    pub fn set_grease_sigalgs_enabled(&mut self, enabled: bool) {
-        // SAFETY: The exclusively borrowed context receives an integer flag,
-        // converted without a lossy cast from the Rust boolean.
-        unsafe { ffi::SSL_CTX_set_grease_sigalgs_enabled(self.as_ptr(), c_int::from(enabled)) }
     }
 
     /// Advertises, with the [RFC 8449] `record_size_limit` extension, the largest

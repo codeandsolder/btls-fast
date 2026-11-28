@@ -57,8 +57,10 @@ bitflags! {
         const NO_CHECK_TIME = ffi::X509_V_FLAG_NO_CHECK_TIME as _;
         /// Accepts timezone offsets in certificate validity fields.
         const ALLOW_TIMEZONE_OFFSET = ffi::X509_V_FLAG_ALLOW_TIMEZONE_OFFSET as _;
-        /// Enables the native draft-05 Merkle Tree Certificates verifier.
-        const USE_MTC_DRAFT_PLANTS_05 = ffi::X509_V_FLAG_USE_MTC_DRAFT_PLANTS_05 as _;
+        /// Enables the native draft-07 Merkle Tree Certificates verifier.
+        const USE_MTC_DRAFT_PLANTS_07 = ffi::X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07 as _;
+        /// Allows certificates and CRLs signed with SHA-1.
+        const ALLOW_SHA1 = ffi::X509_V_FLAG_ALLOW_SHA1 as _;
     }
 }
 
