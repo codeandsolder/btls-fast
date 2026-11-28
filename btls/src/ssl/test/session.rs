@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ssl::test::server::Server;
 use crate::ssl::{
-    ErrorCode, GetSessionPendingError, HandshakeError, SessionEncoding, Ssl, SslContext,
+    ErrorCode, HandshakeError, SessionEncoding, SessionLookupError, Ssl, SslContext,
     SslContextBuilder, SslMethod, SslOptions, SslSession, SslSessionCacheMode, SslVersion,
 };
 
@@ -209,7 +209,7 @@ fn new_get_session_callback_pending() {
             .ctx()
             .set_get_session_callback(|_, _| {
                 if !CALLED_SERVER_CALLBACK.swap(true, Ordering::SeqCst) {
-                    return Err(GetSessionPendingError);
+                    return Err(SessionLookupError::Pending);
                 }
 
                 Ok(None)
