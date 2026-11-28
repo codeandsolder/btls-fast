@@ -1,8 +1,8 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index c81312548..d69f5ce58 100644
+index b154c6b69..d17a01552 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -2600,10 +2600,10 @@ OPENSSL_EXPORT size_t SSL_CTX_sess_number(const SSL_CTX *ctx);
+@@ -2609,10 +2609,10 @@ OPENSSL_EXPORT size_t SSL_CTX_sess_number(const SSL_CTX *ctx);
  
  // SSL_CTX_add_session inserts `session` into `ctx`'s internal session cache. It
  // returns one on success and zero on error or if `session` is already in the
@@ -87,7 +87,7 @@ index 4695791e3..f688481ef 100644
  
  
 diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
-index 173911739..5a60b4f63 100644
+index 77657ccf0..574f67089 100644
 --- a/ssl/ssl_lib.cc
 +++ b/ssl/ssl_lib.cc
 @@ -364,14 +364,13 @@ int OPENSSL_init_ssl(uint64_t opts, const OPENSSL_INIT_SETTINGS *settings) {
@@ -133,7 +133,7 @@ index 173911739..5a60b4f63 100644
    ret->client_CA.reset(sk_CRYPTO_BUFFER_new_null());
    ret->CA_names.reset(sk_CRYPTO_BUFFER_new_null());
    if (ret->cert == nullptr ||       //
-@@ -1827,7 +1827,7 @@ int SSL_get_secure_renegotiation_support(const SSL *ssl) {
+@@ -1831,7 +1831,7 @@ int SSL_get_secure_renegotiation_support(const SSL *ssl) {
  size_t SSL_CTX_sess_number(const SSL_CTX *ctx) {
    auto *ctx_impl = FromOpaque(ctx);
    MutexReadLock lock(&ctx_impl->lock);
@@ -143,7 +143,7 @@ index 173911739..5a60b4f63 100644
  
  unsigned long SSL_CTX_sess_set_cache_size(SSL_CTX *ctx, unsigned long size) {
 diff --git a/ssl/ssl_session.cc b/ssl/ssl_session.cc
-index bc3fe15c5..05c05c5b1 100644
+index 5b606a327..8ed2e9cd3 100644
 --- a/ssl/ssl_session.cc
 +++ b/ssl/ssl_session.cc
 @@ -42,8 +42,16 @@ static const char g_pending_session_magic = 0;
@@ -456,7 +456,7 @@ index bc3fe15c5..05c05c5b1 100644
  
      if (remove_expired_sessions) {
        // `SSL_CTX_flush_sessions` takes the lock we just released. We could
-@@ -1134,14 +1103,26 @@ void *SSL_SESSION_get_ex_data(const SSL_SESSION *session, int idx) {
+@@ -1147,14 +1116,26 @@ void *SSL_SESSION_get_ex_data(const SSL_SESSION *session, int idx) {
  }
  
  int SSL_CTX_add_session(SSL_CTX *ctx, SSL_SESSION *session) {
@@ -488,7 +488,7 @@ index bc3fe15c5..05c05c5b1 100644
  }
  
  static bool can_set_session(SSLImpl *ssl, const SSLSession *session) {
-@@ -1199,43 +1180,26 @@ void SSL_CTX_set_session_psk_dhe_timeout(SSL_CTX *ctx, uint32_t timeout) {
+@@ -1221,43 +1202,26 @@ void SSL_CTX_set_session_psk_dhe_timeout(SSL_CTX *ctx, uint32_t timeout) {
    FromOpaque(ctx)->session_psk_dhe_timeout = timeout;
  }
  
@@ -550,7 +550,7 @@ index bc3fe15c5..05c05c5b1 100644
  
  void SSL_CTX_sess_set_new_cb(SSL_CTX *ctx,
 diff --git a/ssl/ssl_test.cc b/ssl/ssl_test.cc
-index d2999445c..ea7af930c 100644
+index d2999445c..64b46e3f5 100644
 --- a/ssl/ssl_test.cc
 +++ b/ssl/ssl_test.cc
 @@ -3265,11 +3265,10 @@ TEST(SSLTest, TLS13ExporterAvailability) {
@@ -694,6 +694,26 @@ index d2999445c..ea7af930c 100644
  #endif  //  !BORINGSSL_SHARED_LIBRARY
  
  static uint16_t EpochFromSequence(uint64_t seq) {
+@@ -13436,9 +13517,17 @@ TEST(SSLTest, SessionCrossContextCache) {
+ 
+   EXPECT_TRUE(SSL_CTX_add_session(ctx_a.get(), session.get()));
+ 
+-  // This should fail because the session is already in ctx_a.
+-  // TODO(crbug.com/527997772): Remove this restriction.
++  // Each context owns its membership and retains a separate reference.
++  ASSERT_TRUE(SSL_CTX_add_session(ctx_b.get(), session.get()));
++  EXPECT_EQ(SSL_CTX_sess_number(ctx_a.get()), 1u);
++  EXPECT_EQ(SSL_CTX_sess_number(ctx_b.get()), 1u);
+   EXPECT_FALSE(SSL_CTX_add_session(ctx_b.get(), session.get()));
++  ASSERT_TRUE(SSL_CTX_remove_session(ctx_a.get(), session.get()));
++  EXPECT_EQ(SSL_CTX_sess_number(ctx_a.get()), 0u);
++  EXPECT_EQ(SSL_CTX_sess_number(ctx_b.get()), 1u);
++  ctx_a.reset();
++  ASSERT_TRUE(SSL_CTX_remove_session(ctx_b.get(), session.get()));
++  EXPECT_EQ(SSL_CTX_sess_number(ctx_b.get()), 0u);
+ }
+ 
+ }  // namespace
 diff --git a/ssl/test/test_state.cc b/ssl/test/test_state.cc
 index 7f47dc0e4..593b16363 100644
 --- a/ssl/test/test_state.cc
