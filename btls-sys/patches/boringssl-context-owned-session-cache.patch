@@ -487,7 +487,7 @@ index bc3fe15c5..05c05c5b1 100644
 +  return 1;
  }
  
- int SSL_set_session(SSL *ssl, SSL_SESSION *session) {
+ static bool can_set_session(SSLImpl *ssl, const SSLSession *session) {
 @@ -1199,43 +1180,26 @@ void SSL_CTX_set_session_psk_dhe_timeout(SSL_CTX *ctx, uint32_t timeout) {
    FromOpaque(ctx)->session_psk_dhe_timeout = timeout;
  }
