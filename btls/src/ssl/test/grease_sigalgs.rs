@@ -47,7 +47,7 @@ fn capture_signature_algorithms(enabled: bool) -> Vec<u16> {
         .ctx()
         .set_max_proto_version(Some(SslVersion::TLS1_2))
         .unwrap();
-    client.ctx().set_grease_sigalgs_enabled(enabled);
+    client.ctx().set_grease_enabled(enabled);
 
     client.connect();
 
@@ -67,11 +67,11 @@ fn client_hello_signature_algorithms_grease_setting() {
 
     assert!(
         !plain.iter().any(|value| is_grease_value(*value)),
-        "signature_algorithms should not contain GREASE when sigalgs GREASE is disabled",
+        "signature_algorithms should not contain GREASE when GREASE is disabled",
     );
     assert!(
         greased.iter().any(|value| is_grease_value(*value)),
-        "signature_algorithms should contain GREASE when set_grease_sigalgs_enabled(true)",
+        "signature_algorithms should contain GREASE when set_grease_enabled(true)",
     );
     assert_eq!(
         greased.len(),

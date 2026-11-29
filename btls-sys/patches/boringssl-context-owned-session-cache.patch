@@ -1,8 +1,8 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index b154c6b69..d17a01552 100644
+index 6467c0b9c..cf072f8ca 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -2609,10 +2609,10 @@ OPENSSL_EXPORT size_t SSL_CTX_sess_number(const SSL_CTX *ctx);
+@@ -2620,10 +2620,10 @@ OPENSSL_EXPORT size_t SSL_CTX_sess_number(const SSL_CTX *ctx);
  
  // SSL_CTX_add_session inserts `session` into `ctx`'s internal session cache. It
  // returns one on success and zero on error or if `session` is already in the
@@ -18,10 +18,10 @@ index b154c6b69..d17a01552 100644
  
  // SSL_CTX_remove_session removes `session` from `ctx`'s internal session cache.
 diff --git a/ssl/internal.h b/ssl/internal.h
-index 4695791e3..f688481ef 100644
+index 3f6d61130..9a09ee268 100644
 --- a/ssl/internal.h
 +++ b/ssl/internal.h
-@@ -2980,9 +2980,8 @@ struct CertCompressionAlg {
+@@ -2919,9 +2919,8 @@ struct CertCompressionAlg {
    }
  };
  
@@ -33,7 +33,7 @@ index 4695791e3..f688481ef 100644
  
  // An ssl_shutdown_t describes the shutdown state of one end of the connection,
  // whether it is alive or has been shutdown via close_notify or fatal alert.
-@@ -4277,13 +4276,14 @@ class SSLContext : public ssl_ctx_st, public RefCounted<SSLContext> {
+@@ -4210,13 +4209,14 @@ class SSLContext : public ssl_ctx_st, public RefCounted<SSLContext> {
    SSLCipherPreferenceList tls13_cipher_list;
  
    X509_STORE *cert_store = nullptr;
@@ -52,7 +52,7 @@ index 4695791e3..f688481ef 100644
  
    // handshakes_since_cache_flush is the number of successful handshakes since
    // the last cache flush.
-@@ -4757,15 +4757,6 @@ class SSLSession : public ssl_session_st, public RefCounted<SSLSession> {
+@@ -4680,15 +4680,6 @@ class SSLSession : public ssl_session_st, public RefCounted<SSLSession> {
  
    CRYPTO_EX_DATA ex_data;  // application specific data
  
@@ -68,7 +68,7 @@ index 4695791e3..f688481ef 100644
    Array<uint8_t> ticket;
  
    UniquePtr<CRYPTO_BUFFER> signed_cert_timestamp_list;
-@@ -4852,6 +4843,17 @@ class SSLSession : public ssl_session_st, public RefCounted<SSLSession> {
+@@ -4775,6 +4766,17 @@ class SSLSession : public ssl_session_st, public RefCounted<SSLSession> {
    ~SSLSession();
  };
  
@@ -87,10 +87,10 @@ index 4695791e3..f688481ef 100644
  
  
 diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
-index 77657ccf0..574f67089 100644
+index b4ac30c8a..b4da402a3 100644
 --- a/ssl/ssl_lib.cc
 +++ b/ssl/ssl_lib.cc
-@@ -364,14 +364,13 @@ int OPENSSL_init_ssl(uint64_t opts, const OPENSSL_INIT_SETTINGS *settings) {
+@@ -352,14 +352,13 @@ int OPENSSL_init_ssl(uint64_t opts, const OPENSSL_INIT_SETTINGS *settings) {
    return 1;
  }
  
@@ -110,7 +110,7 @@ index 77657ccf0..574f67089 100644
  }
  
  bssl::SSLContext::SSLContext(const SSL_METHOD *ssl_method)
-@@ -399,11 +398,12 @@ bssl::SSLContext::~SSLContext() {
+@@ -385,11 +384,12 @@ bssl::SSLContext::~SSLContext() {
    // Free the internal session cache. Note that this calls the caller-supplied
    // remove callback, so we must do it before clearing ex_data. (See ticket
    // [openssl.org #212].)
@@ -124,7 +124,7 @@ index 77657ccf0..574f67089 100644
    x509_method->ssl_ctx_free(this);
  }
  
-@@ -419,7 +419,7 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) {
+@@ -405,7 +405,7 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) {
    }
  
    ret->cert = MakeUnique<CERT>(method->x509_method);
@@ -133,7 +133,7 @@ index 77657ccf0..574f67089 100644
    ret->client_CA.reset(sk_CRYPTO_BUFFER_new_null());
    ret->CA_names.reset(sk_CRYPTO_BUFFER_new_null());
    if (ret->cert == nullptr ||       //
-@@ -1831,7 +1831,7 @@ int SSL_get_secure_renegotiation_support(const SSL *ssl) {
+@@ -1816,7 +1816,7 @@ int SSL_get_secure_renegotiation_support(const SSL *ssl) {
  size_t SSL_CTX_sess_number(const SSL_CTX *ctx) {
    auto *ctx_impl = FromOpaque(ctx);
    MutexReadLock lock(&ctx_impl->lock);
@@ -143,7 +143,7 @@ index 77657ccf0..574f67089 100644
  
  unsigned long SSL_CTX_sess_set_cache_size(SSL_CTX *ctx, unsigned long size) {
 diff --git a/ssl/ssl_session.cc b/ssl/ssl_session.cc
-index 5b606a327..8ed2e9cd3 100644
+index bc8ce6206..807cc9050 100644
 --- a/ssl/ssl_session.cc
 +++ b/ssl/ssl_session.cc
 @@ -42,8 +42,16 @@ static const char g_pending_session_magic = 0;
@@ -238,10 +238,10 @@ index 5b606a327..8ed2e9cd3 100644
 -  return found;
 -}
 -
- void ssl_set_session(SSLImpl *ssl, SSLSession *session) {
+ void ssl_set_session(SSLImpl *ssl, const SSLSession *session) {
    if (ssl->session.get() == session) {
      return;
-@@ -679,104 +655,110 @@ void ssl_set_session(SSLImpl *ssl, SSLSession *session) {
+@@ -679,104 +655,110 @@ void ssl_set_session(SSLImpl *ssl, const SSLSession *session) {
    ssl->session = UpRef(session);
  }
  
@@ -456,7 +456,7 @@ index 5b606a327..8ed2e9cd3 100644
  
      if (remove_expired_sessions) {
        // `SSL_CTX_flush_sessions` takes the lock we just released. We could
-@@ -1147,14 +1116,26 @@ void *SSL_SESSION_get_ex_data(const SSL_SESSION *session, int idx) {
+@@ -1154,14 +1123,26 @@ void *SSL_SESSION_get_ex_data(const SSL_SESSION *session, int idx) {
  }
  
  int SSL_CTX_add_session(SSL_CTX *ctx, SSL_SESSION *session) {
@@ -488,7 +488,7 @@ index 5b606a327..8ed2e9cd3 100644
  }
  
  static bool can_set_session(SSLImpl *ssl, const SSLSession *session) {
-@@ -1221,43 +1202,26 @@ void SSL_CTX_set_session_psk_dhe_timeout(SSL_CTX *ctx, uint32_t timeout) {
+@@ -1228,43 +1209,26 @@ void SSL_CTX_set_session_psk_dhe_timeout(SSL_CTX *ctx, uint32_t timeout) {
    FromOpaque(ctx)->session_psk_dhe_timeout = timeout;
  }
  
@@ -550,10 +550,10 @@ index 5b606a327..8ed2e9cd3 100644
  
  void SSL_CTX_sess_set_new_cb(SSL_CTX *ctx,
 diff --git a/ssl/ssl_test.cc b/ssl/ssl_test.cc
-index d2999445c..64b46e3f5 100644
+index bbe132440..79451a41d 100644
 --- a/ssl/ssl_test.cc
 +++ b/ssl/ssl_test.cc
-@@ -3265,11 +3265,10 @@ TEST(SSLTest, TLS13ExporterAvailability) {
+@@ -3290,11 +3290,10 @@ TEST(SSLTest, TLS13ExporterAvailability) {
  }
  
  #if !defined(BORINGSSL_SHARED_LIBRARY)
@@ -567,7 +567,7 @@ index d2999445c..64b46e3f5 100644
  }
  
  // CacheEquals returns true if `ctx`'s session cache consists of `expected`, in
-@@ -3278,26 +3277,22 @@ static bool CacheEquals(SSL_CTX *ctx,
+@@ -3303,26 +3302,22 @@ static bool CacheEquals(SSL_CTX *ctx,
                          const std::vector<SSL_SESSION *> &expected) {
    auto *ctx_impl = FromOpaque(ctx);
    // Check the linked list.
@@ -601,7 +601,7 @@ index d2999445c..64b46e3f5 100644
    expected_copy = expected;
  
    std::sort(actual.begin(), actual.end());
-@@ -3378,6 +3373,92 @@ TEST(SSLTest, InternalSessionCache) {
+@@ -3403,6 +3398,92 @@ TEST(SSLTest, InternalSessionCache) {
    ASSERT_TRUE(CacheEquals(ctx.get(), {collision.get(), sessions[9].get(),
                                        sessions[8].get(), sessions[5].get()}));
  }
@@ -694,7 +694,7 @@ index d2999445c..64b46e3f5 100644
  #endif  //  !BORINGSSL_SHARED_LIBRARY
  
  static uint16_t EpochFromSequence(uint64_t seq) {
-@@ -13436,9 +13517,17 @@ TEST(SSLTest, SessionCrossContextCache) {
+@@ -13194,9 +13275,17 @@ TEST(SSLTest, SessionCrossContextCache) {
  
    EXPECT_TRUE(SSL_CTX_add_session(ctx_a.get(), session.get()));
  

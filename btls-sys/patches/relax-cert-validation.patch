@@ -27,10 +27,10 @@ rebased patch.
  2 files changed, 23 insertions(+), 5 deletions(-)
 
 diff --git a/ssl/handshake_client.cc b/ssl/handshake_client.cc
-index 5a300f1ef..fd7b214f8 100644
+index 41088fe3d..a79205998 100644
 --- a/ssl/handshake_client.cc
 +++ b/ssl/handshake_client.cc
-@@ -1401,11 +1401,22 @@ static enum ssl_hs_wait_t do_send_client_key_exchange(SSL_HANDSHAKE *hs) {
+@@ -1403,11 +1403,22 @@ static enum ssl_hs_wait_t do_send_client_key_exchange(SSL_HANDSHAKE *hs) {
  
      // Check the key usage matches the cipher suite. Key usage is only checked
      // for X.509 certs. (RPKs have no keyUsage to enforce.)

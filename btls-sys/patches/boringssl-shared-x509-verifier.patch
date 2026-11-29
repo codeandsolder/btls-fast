@@ -1,8 +1,8 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index 9a2004041..823f17894 100644
+index 53727fb35..abb5942ac 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -2370,6 +2370,17 @@ OPENSSL_EXPORT int SSL_client_session_uses_builtin_authentication(
+@@ -2478,6 +2478,17 @@ OPENSSL_EXPORT int SSL_client_session_uses_builtin_authentication(
  OPENSSL_EXPORT int SSL_check_client_session_x509(
      const SSL *ssl, const SSL_SESSION *session);
  
@@ -21,7 +21,7 @@ index 9a2004041..823f17894 100644
  // SSL_DEFAULT_SESSION_TIMEOUT is the default lifetime, in seconds, of a
  // session in TLS 1.2 or earlier. This is how long we are willing to use the
 diff --git a/ssl/ssl_x509.cc b/ssl/ssl_x509.cc
-index b0c9d596a..45f73f3f7 100644
+index c02b3e14f..657a526f5 100644
 --- a/ssl/ssl_x509.cc
 +++ b/ssl/ssl_x509.cc
 @@ -200,7 +200,8 @@ static void ssl_crypto_x509_session_clear(SSLSession *session) {

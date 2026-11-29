@@ -1,4 +1,5 @@
 diff --git a/ssl/ssl_x509.cc b/ssl/ssl_x509.cc
+index 98a58f16b..664b3e6c2 100644
 --- a/ssl/ssl_x509.cc
 +++ b/ssl/ssl_x509.cc
 @@ -278,8 +278,7 @@ static bool ssl_crypto_x509_ssl_new(SSL_HANDSHAKE *hs) {

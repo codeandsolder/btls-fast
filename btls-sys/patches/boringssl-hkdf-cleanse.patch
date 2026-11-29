@@ -2,13 +2,16 @@ diff --git a/crypto/fipsmodule/hkdf/hkdf.cc.inc b/crypto/fipsmodule/hkdf/hkdf.cc
 index dc868c1f3..27f528219 100644
 --- a/crypto/fipsmodule/hkdf/hkdf.cc.inc
 +++ b/crypto/fipsmodule/hkdf/hkdf.cc.inc
-@@ -20,4 +20,5 @@
+@@ -19,6 +19,7 @@
+ 
  #include <openssl/err.h>
  #include <openssl/hmac.h>
 +#include <openssl/mem.h>
  
  #include "../../internal.h"
-@@ -33,11 +34,9 @@ int HKDF(uint8_t *out_key, size_t out_len, const EVP_MD *digest,
+ 
+@@ -32,13 +33,11 @@ int HKDF(uint8_t *out_key, size_t out_len, const EVP_MD *digest,
+   uint8_t prk[EVP_MAX_MD_SIZE];
    size_t prk_len;
  
 -  if (!HKDF_extract(prk, &prk_len, digest, secret, secret_len, salt,
@@ -25,7 +28,9 @@ index dc868c1f3..27f528219 100644
 +  return ok;
  }
  
-@@ -107,6 +106,12 @@ int HKDF_expand(uint8_t *out_key, size_t out_len, const EVP_MD *digest,
+ int HKDF_extract(uint8_t *out_key, size_t *out_len, const EVP_MD *digest,
+@@ -106,8 +105,14 @@ int HKDF_expand(uint8_t *out_key, size_t out_len, const EVP_MD *digest,
+   ret = 1;
  
  out:
 +  OPENSSL_cleanse(previous, sizeof(previous));
@@ -38,3 +43,4 @@ index dc868c1f3..27f528219 100644
 +    }
      OPENSSL_PUT_ERROR(HKDF, ERR_R_HMAC_LIB);
    }
+   return ret;

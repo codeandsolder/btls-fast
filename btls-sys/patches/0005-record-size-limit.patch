@@ -26,24 +26,23 @@ limitations under the License.
  include/openssl/ssl.h         |   27 +
  include/openssl/tls1.h        |    3 +
  ssl/extensions.cc             |   17 +
- ssl/handoff.cc                |    6 +-
  ssl/handshake_client.cc       |    1 +
- ssl/internal.h                |   71 ++
- ssl/record_size_limit.cc      |  374 +++++++++++
- ssl/record_size_limit_test.cc | 1458 +++++++++++++++++++++++++++++++++++++++++
+ ssl/internal.h                |   70 ++
+ ssl/record_size_limit.cc      |  361 +++++++++++
+ ssl/record_size_limit_test.cc | 1436 +++++++++++++++++++++++++++++++++++++++++
  ssl/s3_both.cc                |    7 +-
  ssl/s3_pkt.cc                 |   12 +-
  ssl/ssl_lib.cc                |    1 +
  ssl/tls13_server.cc           |   13 +-
  ssl/tls_method.cc             |    2 +
  ssl/tls_record.cc             |   17 +-
- 20 files changed, 2011 insertions(+), 12 deletions(-)
+ 19 files changed, 1971 insertions(+), 10 deletions(-)
 
 diff --git a/build.json b/build.json
-index 36514984f..54e100374 100644
+index e481ecdf2..f1b8beca8 100644
 --- a/build.json
 +++ b/build.json
-@@ -710,6 +710,7 @@
+@@ -843,6 +843,7 @@
              "ssl/handshake.cc",
              "ssl/handshake_client.cc",
              "ssl/handshake_server.cc",
@@ -51,7 +50,7 @@ index 36514984f..54e100374 100644
              "ssl/s3_both.cc",
              "ssl/s3_lib.cc",
              "ssl/s3_pkt.cc",
-@@ -1031,6 +1032,7 @@
+@@ -1176,6 +1177,7 @@
      "ssl_test": {
          "srcs": [
              "crypto/test/gtest_main.cc",
@@ -60,10 +59,10 @@ index 36514984f..54e100374 100644
              "ssl/ssl_c_test.c",
              "ssl/ssl_internal_test.cc",
 diff --git a/gen/sources.bzl b/gen/sources.bzl
-index fc210c677..0022b49c9 100644
+index a1f3daee8..55dd7089d 100644
 --- a/gen/sources.bzl
 +++ b/gen/sources.bzl
-@@ -2971,6 +2971,7 @@ ssl_sources = [
+@@ -3006,6 +3006,7 @@ ssl_sources = [
      "ssl/handshake.cc",
      "ssl/handshake_client.cc",
      "ssl/handshake_server.cc",
@@ -71,7 +70,7 @@ index fc210c677..0022b49c9 100644
      "ssl/s3_both.cc",
      "ssl/s3_lib.cc",
      "ssl/s3_pkt.cc",
-@@ -3012,6 +3013,7 @@ ssl_internal_headers = [
+@@ -3048,6 +3049,7 @@ ssl_internal_headers = [
  
  ssl_test_sources = [
      "crypto/test/gtest_main.cc",
@@ -80,10 +79,10 @@ index fc210c677..0022b49c9 100644
      "ssl/ssl_c_test.c",
      "ssl/ssl_internal_test.cc",
 diff --git a/gen/sources.cmake b/gen/sources.cmake
-index 779c96eff..7a48e42c9 100644
+index 0fb495144..6698c1425 100644
 --- a/gen/sources.cmake
 +++ b/gen/sources.cmake
-@@ -3041,6 +3041,7 @@ set(
+@@ -3076,6 +3076,7 @@ set(
    ssl/handshake.cc
    ssl/handshake_client.cc
    ssl/handshake_server.cc
@@ -91,7 +90,7 @@ index 779c96eff..7a48e42c9 100644
    ssl/s3_both.cc
    ssl/s3_lib.cc
    ssl/s3_pkt.cc
-@@ -3088,6 +3089,7 @@ set(
+@@ -3124,6 +3125,7 @@ set(
    SSL_TEST_SOURCES
  
    crypto/test/gtest_main.cc
@@ -100,10 +99,10 @@ index 779c96eff..7a48e42c9 100644
    ssl/ssl_c_test.c
    ssl/ssl_internal_test.cc
 diff --git a/gen/sources.gni b/gen/sources.gni
-index 776a14ca2..c6d2af614 100644
+index 77d4a6d88..8722d5c41 100644
 --- a/gen/sources.gni
 +++ b/gen/sources.gni
-@@ -2971,6 +2971,7 @@ ssl_sources = [
+@@ -3006,6 +3006,7 @@ ssl_sources = [
    "ssl/handshake.cc",
    "ssl/handshake_client.cc",
    "ssl/handshake_server.cc",
@@ -111,7 +110,7 @@ index 776a14ca2..c6d2af614 100644
    "ssl/s3_both.cc",
    "ssl/s3_lib.cc",
    "ssl/s3_pkt.cc",
-@@ -3012,6 +3013,7 @@ ssl_internal_headers = [
+@@ -3048,6 +3049,7 @@ ssl_internal_headers = [
  
  ssl_test_sources = [
    "crypto/test/gtest_main.cc",
@@ -120,10 +119,10 @@ index 776a14ca2..c6d2af614 100644
    "ssl/ssl_c_test.c",
    "ssl/ssl_internal_test.cc",
 diff --git a/gen/sources.json b/gen/sources.json
-index 1f9cd5503..d6f6007df 100644
+index f4e621609..471c761de 100644
 --- a/gen/sources.json
 +++ b/gen/sources.json
-@@ -2957,6 +2957,7 @@
+@@ -2992,6 +2992,7 @@
        "ssl/handshake.cc",
        "ssl/handshake_client.cc",
        "ssl/handshake_server.cc",
@@ -131,7 +130,7 @@ index 1f9cd5503..d6f6007df 100644
        "ssl/s3_both.cc",
        "ssl/s3_lib.cc",
        "ssl/s3_pkt.cc",
-@@ -2997,6 +2998,7 @@
+@@ -3033,6 +3034,7 @@
    "ssl_test": {
      "srcs": [
        "crypto/test/gtest_main.cc",
@@ -139,7 +138,7 @@ index 1f9cd5503..d6f6007df 100644
        "ssl/span_test.cc",
        "ssl/ssl_c_test.c",
        "ssl/ssl_internal_test.cc",
-@@ -3053,4 +3055,4 @@
+@@ -3089,4 +3091,4 @@
        "crypto/rand/urandom_test.cc"
      ]
    }
@@ -147,10 +146,10 @@ index 1f9cd5503..d6f6007df 100644
 \ No newline at end of file
 +}
 diff --git a/gen/sources.mk b/gen/sources.mk
-index 37d5b453a..f3a6f7ae8 100644
+index 5a0df5390..aca509204 100644
 --- a/gen/sources.mk
 +++ b/gen/sources.mk
-@@ -2937,6 +2937,7 @@ boringssl_ssl_sources := \
+@@ -2972,6 +2972,7 @@ boringssl_ssl_sources := \
    ssl/handshake.cc \
    ssl/handshake_client.cc \
    ssl/handshake_server.cc \
@@ -158,7 +157,7 @@ index 37d5b453a..f3a6f7ae8 100644
    ssl/s3_both.cc \
    ssl/s3_lib.cc \
    ssl/s3_pkt.cc \
-@@ -2975,6 +2976,7 @@ boringssl_ssl_internal_headers := \
+@@ -3011,6 +3012,7 @@ boringssl_ssl_internal_headers := \
  
  boringssl_ssl_test_sources := \
    crypto/test/gtest_main.cc \
@@ -167,10 +166,10 @@ index 37d5b453a..f3a6f7ae8 100644
    ssl/ssl_c_test.c \
    ssl/ssl_internal_test.cc \
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index 4e25c9f09..8c97605bd 100644
+index 86868825f..0f5f51a67 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -5725,6 +5725,33 @@ OPENSSL_EXPORT void SSL_set_permute_extensions(SSL *ssl, int enabled);
+@@ -5797,6 +5797,33 @@ OPENSSL_EXPORT void SSL_set_permute_extensions(SSL *ssl, int enabled);
  OPENSSL_EXPORT int SSL_CTX_set_extension_order(SSL_CTX *ctx,
                                                 const uint16_t *ids, int num);
  
@@ -219,10 +218,10 @@ index 0a01b2456..611b202e1 100644
  #define TLSEXT_TYPE_server_name 0
  #define TLSEXT_TYPE_status_request 5
 diff --git a/ssl/extensions.cc b/ssl/extensions.cc
-index 1f75b8481..d4f6ff3a6 100644
+index fb323653a..6a6ae1f48 100644
 --- a/ssl/extensions.cc
 +++ b/ssl/extensions.cc
-@@ -4304,6 +4304,13 @@ static const struct tls_extension kExtensions[] = {
+@@ -4311,6 +4311,13 @@ static const struct tls_extension kExtensions[] = {
          ext_trust_anchors_parse_clienthello,
          ext_trust_anchors_add_serverhello,
      },
@@ -236,7 +235,7 @@ index 1f75b8481..d4f6ff3a6 100644
      {
          TLSEXT_TYPE_client_cert_type,
          ext_client_cert_type_add_clienthello,
-@@ -4521,6 +4528,10 @@ static bool ssl_add_clienthello_tlsext_inner(SSL_HANDSHAKE *hs, CBB *out,
+@@ -4528,6 +4535,10 @@ static bool ssl_add_clienthello_tlsext_inner(SSL_HANDSHAKE *hs, CBB *out,
      size_t i = hs->extension_permutation.empty()
                     ? unpermuted
                     : hs->extension_permutation[unpermuted];
@@ -247,7 +246,7 @@ index 1f75b8481..d4f6ff3a6 100644
      const size_t len_before = CBB_len(&extensions);
      const size_t len_compressed_before = CBB_len(compressed.get());
      if (!kExtensions[i].add_clienthello(hs, &extensions, compressed.get(),
-@@ -4631,6 +4642,12 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
+@@ -4638,6 +4649,12 @@ bool ssl_add_clienthello_tlsext(SSL_HANDSHAKE *hs, CBB *out, CBB *out_encoded,
      size_t i = hs->extension_permutation.empty()
                     ? unpermuted
                     : hs->extension_permutation[unpermuted];
@@ -260,30 +259,6 @@ index 1f75b8481..d4f6ff3a6 100644
      const size_t len_before = CBB_len(&extensions);
      if (!kExtensions[i].add_clienthello(hs, &extensions, &extensions, type)) {
        OPENSSL_PUT_ERROR(SSL, SSL_R_ERROR_ADDING_EXTENSION);
-diff --git a/ssl/handoff.cc b/ssl/handoff.cc
-index 7b1fc1149..89318de98 100644
---- a/ssl/handoff.cc
-+++ b/ssl/handoff.cc
-@@ -84,7 +84,8 @@ bool SSL_serialize_handoff(const SSL *ssl, CBB *out,
-   const SSL3_STATE *const s3 = ssl_impl->s3;
-   if (!ssl_impl->server ||  //
-       s3->hs == nullptr ||  //
--      s3->rwstate != SSL_ERROR_HANDOFF) {
-+      s3->rwstate != SSL_ERROR_HANDOFF ||
-+      ssl_record_size_limit_disallows_handoff(ssl_impl)) {
-     return false;
-   }
- 
-@@ -272,7 +273,8 @@ static bool apply_remote_features(SSLImpl *ssl, CBS *in) {
- // disqualifies it for split handshakes.
- static bool uses_disallowed_feature(const SSLImpl *ssl) {
-   return ssl->method->is_dtls || !ssl->config->cert->credentials.empty() ||
--         ssl->config->quic_transport_params.size() > 0 || ssl->ctx->ech_keys;
-+         ssl->config->quic_transport_params.size() > 0 || ssl->ctx->ech_keys ||
-+         ssl_record_size_limit_disallows_handoff(ssl);
- }
- 
- bool SSL_apply_handoff(SSL *ssl, Span<const uint8_t> handoff) {
 diff --git a/ssl/handshake_client.cc b/ssl/handshake_client.cc
 index 28a51e365..5a300f1ef 100644
 --- a/ssl/handshake_client.cc
@@ -297,10 +272,10 @@ index 28a51e365..5a300f1ef 100644
    uint8_t ech_enc[EVP_HPKE_MAX_ENC_LENGTH];
    size_t ech_enc_len;
 diff --git a/ssl/internal.h b/ssl/internal.h
-index 39c07d807..1ca7253ab 100644
+index f401db66f..172bda528 100644
 --- a/ssl/internal.h
 +++ b/ssl/internal.h
-@@ -791,6 +791,32 @@ enum ssl_open_record_t tls_open_record(SSLImpl *ssl, uint8_t *out_type,
+@@ -791,6 +791,31 @@ enum ssl_open_record_t tls_open_record(SSLImpl *ssl, uint8_t *out_type,
                                         Span<uint8_t> *out, size_t *out_consumed,
                                         uint8_t *out_alert, Span<uint8_t> in);
  
@@ -328,12 +303,11 @@ index 39c07d807..1ca7253ab 100644
 +bool ssl_record_size_limit_check_second_clienthello(
 +    const SSL_HANDSHAKE *hs, uint8_t *out_alert,
 +    const SSL_CLIENT_HELLO *client_hello);
-+bool ssl_record_size_limit_disallows_handoff(const SSLImpl *ssl);
 +
  // dtls_open_record implements `tls_open_record` for DTLS. It only returns
  // `ssl_open_record_partial` if `in` was empty and sets `*out_consumed` to
  // zero. The caller should read one packet and try again. On success,
-@@ -1850,6 +1876,15 @@ struct SSL_HANDSHAKE {
+@@ -1793,6 +1818,15 @@ struct SSL_HANDSHAKE {
    // `SSL_OP_NO_*` and `SSL_CTX_set_max_proto_version` APIs.
    uint16_t max_version = 0;
  
@@ -349,7 +323,7 @@ index 39c07d807..1ca7253ab 100644
    InplaceVector<uint8_t, SSL_MAX_MD_SIZE> secret;
    InplaceVector<uint8_t, SSL_MAX_MD_SIZE> early_traffic_secret;
    InplaceVector<uint8_t, SSL_MAX_MD_SIZE> client_handshake_secret;
-@@ -2896,6 +2931,24 @@ struct SSL3_STATE {
+@@ -2836,6 +2870,24 @@ struct SSL3_STATE {
    uint64_t read_sequence = 0;
    uint64_t write_sequence = 0;
  
@@ -374,7 +348,7 @@ index 39c07d807..1ca7253ab 100644
    uint8_t server_random[SSL3_RANDOM_SIZE] = {0};
    uint8_t client_random[SSL3_RANDOM_SIZE] = {0};
  
-@@ -3664,6 +3717,9 @@ struct SSL_CONFIG {
+@@ -3598,6 +3650,9 @@ struct SSL_CONFIG {
    // to negotiate and convey application settings.
    bool alps_use_new_codepoint : 1;
  
@@ -384,7 +358,7 @@ index 39c07d807..1ca7253ab 100644
    // server_padding_enabled is true iff the server is willing to send additional
    // padding to clients that request it through the server padding extension.
    bool server_padding_enabled : 1;
-@@ -3927,6 +3983,18 @@ bool ssl_parse_clienthello_tlsext(SSL_HANDSHAKE *hs,
+@@ -3861,6 +3916,18 @@ bool ssl_parse_clienthello_tlsext(SSL_HANDSHAKE *hs,
                                    const SSL_CLIENT_HELLO *client_hello);
  bool ssl_parse_serverhello_tlsext(SSL_HANDSHAKE *hs, const CBS *extensions);
  
@@ -403,7 +377,7 @@ index 39c07d807..1ca7253ab 100644
  #define tlsext_tick_md EVP_sha256
  
  // ssl_process_ticket processes a session ticket from the client. It returns
-@@ -4306,6 +4374,9 @@ class SSLContext : public ssl_ctx_st, public RefCounted<SSLContext> {
+@@ -4230,6 +4297,9 @@ class SSLContext : public ssl_ctx_st, public RefCounted<SSLContext> {
    // signal its sessions may be resumed across names in the server certificate.
    bool resumption_across_names_enabled : 1;
  
@@ -415,10 +389,10 @@ index 39c07d807..1ca7253ab 100644
    bssl::Array<uint16_t> extension_order;
 diff --git a/ssl/record_size_limit.cc b/ssl/record_size_limit.cc
 new file mode 100644
-index 000000000..e6190e406
+index 000000000..7bac38f7a
 --- /dev/null
 +++ b/ssl/record_size_limit.cc
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,361 @@
 +// Copyright 2026 The btls Authors
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -505,19 +479,6 @@ index 000000000..e6190e406
 +  // ClientHello after HelloRetryRequest. DTLS does not use it.
 +  hs->record_size_limit =
 +      SSL_is_dtls(hs->ssl) ? 0 : hs->config->record_size_limit;
-+}
-+
-+bool ssl_record_size_limit_disallows_handoff(const SSLImpl *ssl) {
-+  if ((ssl->config != nullptr && ssl->config->record_size_limit != 0) ||
-+      ssl->s3->read_record_size_limit != 0 ||
-+      ssl->s3->write_record_size_limit != 0 ||
-+      ssl->s3->pending_read_record_size_limit != 0 ||
-+      ssl->s3->pending_write_record_size_limit != 0 ||
-+      ssl->s3->unconfirmed_read_record_size_limit != 0) {
-+    return true;
-+  }
-+  const SSL_HANDSHAKE *hs = ssl->s3->hs.get();
-+  return hs != nullptr && hs->record_size_limit != 0;
 +}
 +
 +bool record_size_limit_add_clienthello(const SSL_HANDSHAKE *hs, CBB *out, CBB *,
@@ -795,10 +756,10 @@ index 000000000..e6190e406
 +}
 diff --git a/ssl/record_size_limit_test.cc b/ssl/record_size_limit_test.cc
 new file mode 100644
-index 000000000..46120ef31
+index 000000000..16739a7a0
 --- /dev/null
 +++ b/ssl/record_size_limit_test.cc
-@@ -0,0 +1,1458 @@
+@@ -0,0 +1,1436 @@
 +// Copyright 2026 The btls Authors
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -2019,28 +1980,6 @@ index 000000000..46120ef31
 +  ERR_clear_error();
 +}
 +
-+TEST(RecordSizeLimitTest, SplitHandshakeFailsBeforeDroppingState) {
-+  UniquePtr<SSL_CTX> client_ctx = CreateContext(false, TLS1_3_VERSION);
-+  UniquePtr<SSL_CTX> server_ctx = CreateContext(true, TLS1_3_VERSION);
-+  ASSERT_TRUE(client_ctx);
-+  ASSERT_TRUE(server_ctx);
-+  SSL_CTX_set_record_size_limit(client_ctx.get(), 64);
-+  SSL_CTX_set_record_size_limit(server_ctx.get(), 96);
-+  SSL_CTX_set_handoff_mode(server_ctx.get(), true);
-+
-+  UniquePtr<SSL> client, server;
-+  ASSERT_TRUE(CreatePair(&client, &server, client_ctx.get(), server_ctx.get()));
-+  int ret = SSL_do_handshake(client.get());
-+  ASSERT_EQ(SSL_get_error(client.get(), ret), SSL_ERROR_WANT_READ);
-+  ret = SSL_do_handshake(server.get());
-+  ASSERT_EQ(SSL_get_error(server.get(), ret), SSL_ERROR_HANDOFF);
-+
-+  ScopedCBB cbb;
-+  SSL_CLIENT_HELLO client_hello;
-+  ASSERT_TRUE(CBB_init(cbb.get(), 256));
-+  EXPECT_FALSE(SSL_serialize_handoff(server.get(), cbb.get(), &client_hello));
-+}
-+
 +// QUICEndpoint is a minimal in-memory QUIC transport. Each endpoint queues the
 +// handshake bytes its peer writes at every encryption level, and records what
 +// it wrote itself and its largest single write.
@@ -2323,22 +2262,22 @@ index 2724e327e..8b4043b7b 100644
      int ret = do_tls_write(ssl, &bytes_written, SSL3_RT_APPLICATION_DATA,
                             in.subspan(0, to_write));
 diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
-index 62b9cb162..f2d199829 100644
+index f09f8aa35..cdd0172ee 100644
 --- a/ssl/ssl_lib.cc
 +++ b/ssl/ssl_lib.cc
-@@ -563,6 +563,7 @@ SSL *SSL_new(SSL_CTX *ctx) {
+@@ -555,6 +555,7 @@ SSL *SSL_new(SSL_CTX *ctx) {
+       ctx_impl->signed_cert_timestamps_enabled;
    ssl->config->ocsp_stapling_enabled = ctx_impl->ocsp_stapling_enabled;
-   ssl->config->handoff = ctx_impl->handoff;
    ssl->quic_method = ctx_impl->quic_method;
 +  ssl->config->record_size_limit = ctx_impl->record_size_limit;
  
    if (!ssl->method->ssl_new(ssl.get()) ||
        !ssl->ctx->x509_method->ssl_new(ssl->s3->hs.get())) {
 diff --git a/ssl/tls13_server.cc b/ssl/tls13_server.cc
-index bb0d4c6fe..842858b99 100644
+index 8aaea2259..3ddf14fc4 100644
 --- a/ssl/tls13_server.cc
 +++ b/ssl/tls13_server.cc
-@@ -173,7 +173,7 @@ static bool add_new_session_tickets(SSL_HANDSHAKE *hs, bool *out_sent_tickets) {
+@@ -193,7 +193,7 @@ static bool add_new_session_tickets(SSL_HANDSHAKE *hs, bool *out_sent_tickets) {
      bool enable_early_data =
          ssl->enable_early_data &&
          (!SSL_is_quic(ssl) || !ssl->config->quic_early_data_context.empty()) &&
@@ -2347,7 +2286,7 @@ index bb0d4c6fe..842858b99 100644
      if (enable_early_data) {
        // QUIC does not use the max_early_data_size parameter and always sets it
        // to a fixed value. See RFC 9001, section 4.6.1.
-@@ -710,6 +710,8 @@ static enum ssl_hs_wait_t do_select_session(SSL_HANDSHAKE *hs) {
+@@ -730,6 +730,8 @@ static enum ssl_hs_wait_t do_select_session(SSL_HANDSHAKE *hs) {
      ssl->s3->early_data_reason = ssl_early_data_quic_parameter_mismatch;
    } else if (need_hrr) {
      ssl->s3->early_data_reason = ssl_early_data_hello_retry_request;
@@ -2356,7 +2295,7 @@ index bb0d4c6fe..842858b99 100644
    } else {
      // `ssl_session_is_resumable` forbids cross-cipher resumptions even if the
      // PRF hashes match.
-@@ -946,6 +948,15 @@ static enum ssl_hs_wait_t do_read_second_client_hello(SSL_HANDSHAKE *hs) {
+@@ -966,6 +968,15 @@ static enum ssl_hs_wait_t do_read_second_client_hello(SSL_HANDSHAKE *hs) {
      }
    }
  
@@ -2441,5 +2380,3 @@ index f77d84bfa..2c0da1147 100644
  
    size_t suffix_len, ciphertext_len;
    if (!aead->SuffixLen(&suffix_len, in_len, extra_in_len) ||
--- 
-2.43.0

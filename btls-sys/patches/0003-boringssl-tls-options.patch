@@ -17,13 +17,14 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ---
- include/openssl/ssl.h   |  8 +++++++-
- ssl/extensions.cc       | 12 +++++++++---
- ssl/handshake_client.cc |  7 +++++++
- 3 files changed, 23 insertions(+), 4 deletions(-)
+ include/openssl/ssl.h            |  6 ++++++
+ include/openssl/ssl_deprecated.h |  1 -
+ ssl/extensions.cc                | 12 +++++++++---
+ ssl/handshake_client.cc          |  7 +++++++
+ 4 files changed, 22 insertions(+), 4 deletions(-)
 
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index bcd735e6a..dc249d03e 100644
+index 3dbf6b246..8f203c2d0 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
 @@ -655,6 +655,12 @@ OPENSSL_EXPORT int SSL_version(const SSL *ssl);
@@ -39,20 +40,23 @@ index bcd735e6a..dc249d03e 100644
  // SSL_CTX_set_options enables all options set in `options` (which should be one
  // or more of the `SSL_OP_*` values, ORed together) in `ctx`. It returns a
  // bitmask representing the resulting enabled options.
-@@ -6092,7 +6098,7 @@ DEFINE_STACK_OF(SSL_COMP)
+diff --git a/include/openssl/ssl_deprecated.h b/include/openssl/ssl_deprecated.h
+index 7bc006ba2..a2caea8d7 100644
+--- a/include/openssl/ssl_deprecated.h
++++ b/include/openssl/ssl_deprecated.h
+@@ -377,7 +377,6 @@ DEFINE_STACK_OF(SSL_COMP)
  #define SSL_OP_NETSCAPE_DEMO_CIPHER_CHANGE_BUG 0
  #define SSL_OP_NETSCAPE_REUSE_CIPHER_CHANGE_BUG 0
  #define SSL_OP_NO_COMPRESSION 0
 -#define SSL_OP_NO_RENEGOTIATION 0  // ssl_renegotiate_never is the default
-+// #define SSL_OP_NO_RENEGOTIATION 0  // ssl_renegotiate_never is the default
  #define SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION 0
  #define SSL_OP_NO_SSLv2 0
  #define SSL_OP_NO_SSLv3 0
 diff --git a/ssl/extensions.cc b/ssl/extensions.cc
-index 2677314d0..b0d020784 100644
+index 85b70c961..b9a8683ef 100644
 --- a/ssl/extensions.cc
 +++ b/ssl/extensions.cc
-@@ -706,7 +706,8 @@ static bool ext_ri_add_clienthello(const SSL_HANDSHAKE *hs, CBB *out,
+@@ -708,7 +708,8 @@ static bool ext_ri_add_clienthello(const SSL_HANDSHAKE *hs, CBB *out,
    const SSLImpl *const ssl = hs->ssl;
    // Renegotiation indication is not necessary in TLS 1.3.
    if (hs->min_version >= TLS1_3_VERSION ||  //
@@ -62,7 +66,7 @@ index 2677314d0..b0d020784 100644
      return true;
    }
  
-@@ -1981,7 +1982,11 @@ static bool should_offer_psk(const SSL_HANDSHAKE *hs,
+@@ -1983,7 +1984,11 @@ static bool should_offer_psk(const SSL_HANDSHAKE *hs,
    // PSK, at least when we offer early data? Otherwise ClientHelloOuter will
    // contain an early_data extension without a pre_shared_key extension and
    // potentially break the recovery flow.
@@ -75,7 +79,7 @@ index 2677314d0..b0d020784 100644
           type != ssl_client_hello_outer;
  }
  
-@@ -2250,7 +2255,8 @@ bool ssl_ext_pre_shared_key_add_serverhello(SSL_HANDSHAKE *hs, CBB *out) {
+@@ -2252,7 +2257,8 @@ bool ssl_ext_pre_shared_key_add_serverhello(SSL_HANDSHAKE *hs, CBB *out) {
  static bool ext_psk_key_exchange_modes_add_clienthello(
      const SSL_HANDSHAKE *hs, CBB *out, CBB *out_compressible,
      ssl_client_hello_type_t type) {

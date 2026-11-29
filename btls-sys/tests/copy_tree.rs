@@ -159,7 +159,6 @@ fn patch_manifest_covers_every_patch() -> io::Result<()> {
     assert_eq!(listed, disk);
     // These are mandatory for both FIPS and normal native builds.
     for name in [
-        "boringssl-rand-double-free.patch",
         "boringssl-pem-secret-cleanup.patch",
         "boringssl-x509-param-inherit.patch",
         "boringssl-client-session-validation.patch",

@@ -1777,48 +1777,37 @@ fn typed_group_configuration_controls_negotiation() {
 }
 
 #[test]
-fn used_hello_retry_request_true() {
-    let mut server_builder = Server::builder();
-    // Configures the server to prefer it's options over the client
-    server_builder
-        .ctx()
-        .set_options(SslOptions::CIPHER_SERVER_PREFERENCE);
-    server_builder
-        .ctx()
-        .set_groups(&[KeyShare::P256, KeyShare::X25519])
-        .unwrap();
-    let server = server_builder.build();
-    let mut client_builder = server.client_with_root_ca();
-    // configures the client to send this supported groups
-    client_builder
-        .ctx()
-        .set_groups(&[KeyShare::X25519, KeyShare::P256])
-        .unwrap();
+fn hello_retry_request_follows_server_group_order() {
+    // Group preference is independent of the cipher preference option.
+    for server_prefers_ciphers in [false, true] {
+        for (groups, expected_group, retry) in [
+            ([KeyShare::P256, KeyShare::X25519], KeyShare::P256, true),
+            ([KeyShare::X25519, KeyShare::P256], KeyShare::X25519, false),
+        ] {
+            let mut server_builder = Server::builder();
+            if server_prefers_ciphers {
+                server_builder
+                    .ctx()
+                    .set_options(SslOptions::CIPHER_SERVER_PREFERENCE);
+            }
+            server_builder.ctx().set_groups(&groups).unwrap();
+            let server = server_builder.build();
+            let mut client_builder = server.client_with_root_ca();
+            client_builder
+                .ctx()
+                .set_min_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            client_builder
+                .ctx()
+                .set_groups(&[KeyShare::X25519, KeyShare::P256])
+                .unwrap();
 
-    let client_stream = client_builder.connect();
-    let ssl = client_stream.ssl();
-    assert!(ssl.used_hello_retry_request());
-}
-
-#[test]
-fn used_hello_retry_request_false() {
-    let mut server_builder = Server::builder();
-    // Server doesn't configure CIPHER_SERVER_PREFERENCE, so it will use the preference of the client
-    server_builder
-        .ctx()
-        .set_groups(&[KeyShare::P256, KeyShare::X25519])
-        .unwrap();
-    let server = server_builder.build();
-    let mut client_builder = server.client_with_root_ca();
-    // configures the client to send this supported groups
-    client_builder
-        .ctx()
-        .set_groups(&[KeyShare::X25519, KeyShare::P256])
-        .unwrap();
-
-    let client_stream = client_builder.connect();
-    let ssl = client_stream.ssl();
-    assert!(!ssl.used_hello_retry_request());
+            let client_stream = client_builder.connect();
+            let ssl = client_stream.ssl();
+            assert_eq!(ssl.curve(), Some(expected_group.0));
+            assert_eq!(ssl.used_hello_retry_request(), retry);
+        }
+    }
 }
 
 #[test]

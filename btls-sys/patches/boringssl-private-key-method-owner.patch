@@ -1,8 +1,8 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index b361ac72c..da7b13559 100644
+index 990fa857a..c167db438 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -1617,6 +1617,27 @@ OPENSSL_EXPORT void SSL_CTX_set_private_key_method(
+@@ -1618,6 +1618,27 @@ OPENSSL_EXPORT void SSL_CTX_set_private_key_method(
  OPENSSL_EXPORT int SSL_CREDENTIAL_set_private_key_method(
      SSL_CREDENTIAL *cred, const SSL_PRIVATE_KEY_METHOD *key_method);
  
@@ -31,10 +31,10 @@ index b361ac72c..da7b13559 100644
  // private key and zero otherwise. If the function returns one, the caller can
  // release state associated with the private key.
 diff --git a/ssl/internal.h b/ssl/internal.h
-index 2137ec35b..aba0b4565 100644
+index f8bc823b8..7558f3f35 100644
 --- a/ssl/internal.h
 +++ b/ssl/internal.h
-@@ -1509,6 +1509,22 @@ enum class SSLCredentialType {
+@@ -1508,6 +1508,22 @@ enum class SSLCredentialType {
    kRawPublicKey,
  };
  
@@ -57,7 +57,7 @@ index 2137ec35b..aba0b4565 100644
  class SSLCredential : public ssl_credential_st,
                        public RefCounted<SSLCredential> {
   public:
-@@ -1569,6 +1585,7 @@ class SSLCredential : public ssl_credential_st,
+@@ -1568,6 +1584,7 @@ class SSLCredential : public ssl_credential_st,
    // key_method, if non-null, is a set of callbacks to call for private key
    // operations.
    const SSL_PRIVATE_KEY_METHOD *key_method = nullptr;
@@ -66,7 +66,7 @@ index 2137ec35b..aba0b4565 100644
    // sigalgs, if non-empty, is the set of signature algorithms supported by the
    // private key in decreasing order of preference. If empty, the default list
 diff --git a/ssl/ssl_credential.cc b/ssl/ssl_credential.cc
-index 921d0de3f..3f80ec78b 100644
+index 18c7fdb52..d9342dbad 100644
 --- a/ssl/ssl_credential.cc
 +++ b/ssl/ssl_credential.cc
 @@ -204,6 +204,7 @@ UniquePtr<SSLCredential> SSLCredential::Dup() const {
@@ -85,7 +85,7 @@ index 921d0de3f..3f80ec78b 100644
    chain = nullptr;
  }
  
-@@ -565,6 +567,7 @@ int SSL_CREDENTIAL_set1_private_key(SSL_CREDENTIAL *cred, EVP_PKEY *key) {
+@@ -564,6 +566,7 @@ int SSL_CREDENTIAL_set1_private_key(SSL_CREDENTIAL *cred, const EVP_PKEY *key) {
  
    cred_impl->privkey = UpRef(key);
    cred_impl->key_method = nullptr;
@@ -93,7 +93,7 @@ index 921d0de3f..3f80ec78b 100644
    return 1;
  }
  
-@@ -578,9 +581,38 @@ int SSL_CREDENTIAL_set_private_key_method(
+@@ -577,9 +580,38 @@ int SSL_CREDENTIAL_set_private_key_method(
  
    cred_impl->privkey = nullptr;
    cred_impl->key_method = key_method;
@@ -133,7 +133,7 @@ index 921d0de3f..3f80ec78b 100644
                                     CRYPTO_BUFFER *const *certs,
                                     size_t num_certs) {
 diff --git a/ssl/ssl_privkey.cc b/ssl/ssl_privkey.cc
-index af40dd514..d2870582d 100644
+index e856d80d4..1e093e747 100644
 --- a/ssl/ssl_privkey.cc
 +++ b/ssl/ssl_privkey.cc
 @@ -494,6 +494,14 @@ void SSL_CTX_set_private_key_method(SSL_CTX *ctx,

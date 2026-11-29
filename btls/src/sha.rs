@@ -56,24 +56,32 @@ macro_rules! define_sha {
         $function:ident,
         $(#[$struct_doc:meta])*
         $hasher:ident, $context:ident, $size:literal,
-        $storage:ident, $native_hash:ident, $init:ident, $update:ident, $finalize:ident
+        $storage:ident, $init:ident, $update:ident, $finalize:ident
     ) => {
         $(#[$function_doc])*
         #[inline]
         #[must_use = "The computed digest is the result of hashing the input."]
         pub fn $function(data: &[u8]) -> [u8; $size] {
-            let mut digest = MaybeUninit::<[u8; $size]>::uninit();
-            // SAFETY: The input is readable for data.len() bytes. The paired
-            // native function writes the entire fixed-size digest.
-            unsafe {
-                ffi::$native_hash(data.as_ptr(), data.len(), digest.as_mut_ptr().cast());
-                digest.assume_init()
-            }
+            let mut hasher = $hasher::new();
+            hasher.update(data);
+            hasher.finish()
         }
 
         $(#[$struct_doc])*
         #[derive(Clone)]
         pub struct $hasher(ffi::$context);
+
+        impl Drop for $hasher {
+            fn drop(&mut self) {
+                // SAFETY: The context is exclusively owned and writable for its entire size.
+                unsafe {
+                    ffi::OPENSSL_cleanse(
+                        std::ptr::from_mut(&mut self.0).cast(),
+                        std::mem::size_of::<ffi::$context>(),
+                    );
+                }
+            }
+        }
 
         impl Default for $hasher {
             #[inline]
@@ -138,7 +146,6 @@ define_sha!(
     SHA_CTX,
     20,
     uninit,
-    SHA1,
     SHA1_Init,
     SHA1_Update,
     SHA1_Final
@@ -151,7 +158,6 @@ define_sha!(
     SHA256_CTX,
     28,
     uninit,
-    SHA224,
     SHA224_Init,
     SHA224_Update,
     SHA224_Final
@@ -164,7 +170,6 @@ define_sha!(
     SHA256_CTX,
     32,
     uninit,
-    SHA256,
     SHA256_Init,
     SHA256_Update,
     SHA256_Final
@@ -177,7 +182,6 @@ define_sha!(
     SHA512_CTX,
     48,
     zeroed,
-    SHA384,
     SHA384_Init,
     SHA384_Update,
     SHA384_Final
@@ -190,7 +194,6 @@ define_sha!(
     SHA512_CTX,
     64,
     zeroed,
-    SHA512,
     SHA512_Init,
     SHA512_Update,
     SHA512_Final
@@ -203,7 +206,6 @@ define_sha!(
     SHA512_CTX,
     32,
     zeroed,
-    SHA512_256,
     SHA512_256_Init,
     SHA512_256_Update,
     SHA512_256_Final

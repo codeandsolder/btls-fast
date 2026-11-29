@@ -26,10 +26,10 @@ limitations under the License.
  6 files changed, 179 insertions(+), 1 deletion(-)
 
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index dc249d03e..4e25c9f09 100644
+index 8f203c2d0..86868825f 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -5718,6 +5718,13 @@ OPENSSL_EXPORT void SSL_CTX_set_permute_extensions(SSL_CTX *ctx, int enabled);
+@@ -5790,6 +5790,13 @@ OPENSSL_EXPORT void SSL_CTX_set_permute_extensions(SSL_CTX *ctx, int enabled);
  // permute extensions. For now, this is only implemented for the ClientHello.
  OPENSSL_EXPORT void SSL_set_permute_extensions(SSL *ssl, int enabled);
  
@@ -44,10 +44,10 @@ index dc249d03e..4e25c9f09 100644
  // record with `ssl`.
  OPENSSL_EXPORT size_t SSL_max_seal_overhead(const SSL *ssl);
 diff --git a/ssl/extensions.cc b/ssl/extensions.cc
-index b0d020784..1f75b8481 100644
+index b9a8683ef..fb323653a 100644
 --- a/ssl/extensions.cc
 +++ b/ssl/extensions.cc
-@@ -4340,6 +4340,105 @@ static_assert(kNumExtensions <=
+@@ -4347,6 +4347,105 @@ static_assert(kNumExtensions <=
                    sizeof(((SSL_HANDSHAKE *)nullptr)->extensions.received) * 8,
                "too many extensions for received bitset");
  
@@ -167,10 +167,10 @@ index b7e85fc9d..28a51e365 100644
        !ssl_add_client_hello(hs)) {
      return ssl_hs_error;
 diff --git a/ssl/internal.h b/ssl/internal.h
-index 4b7a7a168..39c07d807 100644
+index 6a8251f96..f401db66f 100644
 --- a/ssl/internal.h
 +++ b/ssl/internal.h
-@@ -2276,6 +2276,11 @@ bool tls13_add_finished(SSL_HANDSHAKE *hs);
+@@ -2213,6 +2213,11 @@ bool tls13_add_finished(SSL_HANDSHAKE *hs);
  bool tls13_process_new_session_ticket(SSLImpl *ssl, const SSLMessage &msg);
  UniquePtr<SSLSession> tls13_create_session_with_ticket(SSLImpl *ssl, CBS *body);
  
@@ -182,7 +182,7 @@ index 4b7a7a168..39c07d807 100644
  // ssl_setup_extension_permutation computes a ClientHello extension permutation
  // for `hs`, if applicable. It returns true on success and false on error.
  bool ssl_setup_extension_permutation(SSL_HANDSHAKE *hs);
-@@ -4301,6 +4306,10 @@ class SSLContext : public ssl_ctx_st, public RefCounted<SSLContext> {
+@@ -4225,6 +4230,10 @@ class SSLContext : public ssl_ctx_st, public RefCounted<SSLContext> {
    // signal its sessions may be resumed across names in the server certificate.
    bool resumption_across_names_enabled : 1;
  
@@ -194,10 +194,10 @@ index 4b7a7a168..39c07d807 100644
    friend RefCounted;
    ~SSLContext();
 diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
-index 5d233ae65..62b9cb162 100644
+index 59839fbda..f09f8aa35 100644
 --- a/ssl/ssl_lib.cc
 +++ b/ssl/ssl_lib.cc
-@@ -3343,6 +3343,20 @@ void SSL_set_permute_extensions(SSL *ssl, int enabled) {
+@@ -3324,6 +3324,20 @@ void SSL_set_permute_extensions(SSL *ssl, int enabled) {
    ssl_impl->config->permute_extensions = !!enabled;
  }
  
@@ -219,10 +219,10 @@ index 5d233ae65..62b9cb162 100644
    return FromOpaque(ssl)->s3->ticket_age_skew;
  }
 diff --git a/ssl/ssl_test.cc b/ssl/ssl_test.cc
-index 67a48e9e3..e0548aed3 100644
+index 847ac2097..6d01f8c6c 100644
 --- a/ssl/ssl_test.cc
 +++ b/ssl/ssl_test.cc
-@@ -10413,6 +10413,55 @@ TEST(SSLTest, PermuteExtensions) {
+@@ -10171,6 +10171,55 @@ TEST(SSLTest, PermuteExtensions) {
    }
  }
  

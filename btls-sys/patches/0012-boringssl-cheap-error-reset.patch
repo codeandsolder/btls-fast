@@ -22,7 +22,7 @@ limitations under the License.
  2 files changed, 53 insertions(+), 2 deletions(-)
 
 diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
-index 399c2a3b9..3b652af49 100644
+index 57d304a35..76b104fda 100644
 --- a/ssl/ssl_lib.cc
 +++ b/ssl/ssl_lib.cc
 @@ -74,9 +74,12 @@ static ExDataClass g_ex_data_class_ssl_ctx(/*with_app_data=*/true);
@@ -41,10 +41,10 @@ index 399c2a3b9..3b652af49 100644
  }
  
 diff --git a/ssl/ssl_test.cc b/ssl/ssl_test.cc
-index 6c3e42ab5..ced8b9a57 100644
+index c0101298a..53f799a2e 100644
 --- a/ssl/ssl_test.cc
 +++ b/ssl/ssl_test.cc
-@@ -12060,6 +12060,54 @@ TEST(SSLTest, ErrorSyscallAfterCloseNotify) {
+@@ -11818,6 +11818,54 @@ TEST(SSLTest, ErrorSyscallAfterCloseNotify) {
    write_failed = false;
  }
  

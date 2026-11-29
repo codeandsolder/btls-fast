@@ -23,10 +23,10 @@ rebased patch.
  3 files changed, 134 insertions(+)
 
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index a13db1400..4911149f0 100644
+index b228c7250..4d32114c9 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -4200,6 +4200,61 @@ OPENSSL_EXPORT int SSL_get_peer_cert_type(const SSL *ssl);
+@@ -4220,6 +4220,61 @@ OPENSSL_EXPORT int SSL_get_peer_cert_type(const SSL *ssl);
  OPENSSL_EXPORT EVP_PKEY *SSL_get0_peer_rpk(const SSL *ssl);
  
  
@@ -89,7 +89,7 @@ index a13db1400..4911149f0 100644
  //
  // Password Authenticated Key Exchange protocols allow client and server to
 diff --git a/ssl/ssl_credential.cc b/ssl/ssl_credential.cc
-index bf97fbe1d..921d0de3f 100644
+index c0887086f..18c7fdb52 100644
 --- a/ssl/ssl_credential.cc
 +++ b/ssl/ssl_credential.cc
 @@ -479,6 +479,54 @@ SSL_CREDENTIAL *SSL_CREDENTIAL_new_raw_public_key_custom(
@@ -148,10 +148,10 @@ index bf97fbe1d..921d0de3f 100644
    FromOpaque(cred)->UpRefInternal();
  }
 diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
-index 5d233ae65..f9019300d 100644
+index a49765d59..59839fbda 100644
 --- a/ssl/ssl_lib.cc
 +++ b/ssl/ssl_lib.cc
-@@ -4169,3 +4169,34 @@ void SSL_set_server_padding_enabled(SSL *ssl, int enabled) {
+@@ -4154,3 +4154,34 @@ void SSL_set_server_padding_enabled(SSL *ssl, int enabled) {
  int SSL_server_sent_requested_padding(const SSL *ssl) {
    return FromOpaque(ssl)->s3->server_sent_requested_padding;
  }

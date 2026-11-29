@@ -1,8 +1,10 @@
 diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
-index 8ee51bcb5..c442075a7 100644
+index 6b45f9e3d..2da84005a 100644
 --- a/include/openssl/ssl.h
 +++ b/include/openssl/ssl.h
-@@ -6711,2 +6711,8 @@ OPENSSL_EXPORT SSL_SESSION *SSL_get_session(const SSL *ssl);
+@@ -2487,6 +2487,12 @@ OPENSSL_EXPORT int SSL_CTX_set_session_cache_mode(SSL_CTX *ctx, int mode);
+ // `ctx`
+ OPENSSL_EXPORT int SSL_CTX_get_session_cache_mode(const SSL_CTX *ctx);
  
 +// SSL_get0_stable_session returns the most recently established immutable
 +// session, or the offered session before the initial handshake starts.
@@ -10,12 +12,16 @@ index 8ee51bcb5..c442075a7 100644
 +// partially constructed session. The caller does not acquire a reference.
 +OPENSSL_EXPORT SSL_SESSION *SSL_get0_stable_session(const SSL *ssl);
 +
- // SSL_get0_session is an alias for `SSL_get_session`.
+ // SSL_set_session, for a client, configures `ssl` to offer to resume `session`
+ // in the initial handshake and returns one. The caller retains ownership of
+ // `session`. Note that configuring a session assumes the authentication in the
 diff --git a/ssl/ssl_session.cc b/ssl/ssl_session.cc
-index 56926ea2a..5b606a327 100644
+index 795e53f19..bc8ce6206 100644
 --- a/ssl/ssl_session.cc
 +++ b/ssl/ssl_session.cc
-@@ -1112,2 +1112,15 @@ SSL_SESSION *SSL_get_session(const SSL *ssl) {
+@@ -1117,6 +1117,19 @@ SSL_SESSION *SSL_get_session(const SSL *ssl) {
+   return ssl_get_session(FromOpaque(ssl));
+ }
  
 +SSL_SESSION *SSL_get0_stable_session(const SSL *ssl) {
 +  const auto *impl = FromOpaque(ssl);
@@ -30,4 +36,6 @@ index 56926ea2a..5b606a327 100644
 +  return nullptr;
 +}
 +
- SSL_SESSION *SSL_get1_session(SSL *ssl) {
+ SSL_SESSION *SSL_get1_session(const SSL *ssl) {
+   SSL_SESSION *ret = SSL_get_session(ssl);
+   if (ret != nullptr) {
