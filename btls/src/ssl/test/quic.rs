@@ -390,6 +390,41 @@ fn failing_handshake() {
 }
 
 #[test]
+fn record_stream_constructors_reject_quic() {
+    use crate::ssl::{BioReadBuf, ReadUninit, SslStream};
+    use std::io::{self, Read, Write};
+
+    struct Transport;
+    impl Read for Transport {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+    impl Write for Transport {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl ReadUninit for Transport {
+        fn read_uninit(&mut self, _: &mut BioReadBuf<'_>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let context = server_context();
+    assert!(SslStream::new(Ssl::new(&context).unwrap(), Transport).is_err());
+    assert!(SslStream::new_uninit(Ssl::new(&context).unwrap(), Transport).is_err());
+
+    let context = SslContext::builder(SslMethod::tls()).unwrap().build();
+    assert!(SslStream::new(Ssl::new(&context).unwrap(), Transport).is_ok());
+    assert!(SslStream::new_uninit(Ssl::new(&context).unwrap(), Transport).is_ok());
+}
+
+#[test]
 fn quic_operations_reject_record_connections() {
     let ctx = SslContextBuilder::new(SslMethod::tls()).unwrap().build();
     let mut ssl = Ssl::new(&ctx).unwrap();

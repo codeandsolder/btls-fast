@@ -5651,20 +5651,32 @@ impl<S: Read + Write> SslStream<S> {
     ///
     /// # Errors
     ///
-    /// The native BIO transport cannot be constructed.
+    /// The connection uses QUIC, or the native BIO transport cannot be constructed.
     pub fn new(ssl: Ssl, stream: S) -> Result<Self, ErrorStack> {
-        let (bio, method) = bio::new(stream)?;
-        Ok(Self::attach_bio(ssl, bio, method))
+        Self::new_with_bio(ssl, stream, bio::new)
     }
 
     /// Constructs a TLS stream whose transport supports initialization-aware BIO reads.
     /// # Errors
-    /// The native BIO transport cannot be constructed.
+    /// The connection uses QUIC, or the native BIO transport cannot be constructed.
     pub fn new_uninit(ssl: Ssl, stream: S) -> Result<Self, ErrorStack>
     where
         S: ReadUninit,
     {
-        let (bio, method) = bio::new_uninit(stream)?;
+        Self::new_with_bio(ssl, stream, bio::new_uninit)
+    }
+
+    fn new_with_bio(
+        ssl: Ssl,
+        stream: S,
+        new_bio: impl FnOnce(S) -> Result<(*mut ffi::BIO, BioMethod), ErrorStack>,
+    ) -> Result<Self, ErrorStack> {
+        if ssl.is_quic() {
+            return Err(ErrorStack::internal_error_str(
+                "QUIC connections cannot use a record BIO",
+            ));
+        }
+        let (bio, method) = new_bio(stream)?;
         Ok(Self::attach_bio(ssl, bio, method))
     }
 
@@ -5693,7 +5705,7 @@ impl<S: Read + Write> SslStream<S> {
     ///
     /// # Errors
     ///
-    /// The native BIO transport cannot be constructed.
+    /// The connection uses QUIC, or the native BIO transport cannot be constructed.
     pub unsafe fn from_raw_parts(ssl: *mut ffi::SSL, stream: S) -> Result<Self, ErrorStack> {
         // SAFETY: the caller transfers sole ownership of the live SSL handle.
         let ssl = unsafe { Ssl::from_ptr(ssl) };
