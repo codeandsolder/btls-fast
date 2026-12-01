@@ -47,7 +47,9 @@ bitflags! {
     #[doc(alias = "X509Flags")]
     pub struct X509VerifyFlags: c_ulong {
         const CB_ISSUER_CHECK = ffi::X509_V_FLAG_CB_ISSUER_CHECK as _;
+        /// Requires a CRL for the leaf certificate.
         const CRL_CHECK = ffi::X509_V_FLAG_CRL_CHECK as _;
+        /// Requires CRLs for every certificate in the path except the trust anchor.
         const CRL_CHECK_ALL = ffi::X509_V_FLAG_CRL_CHECK_ALL as _;
         const IGNORE_CRITICAL = ffi::X509_V_FLAG_IGNORE_CRITICAL as _;
         const EXPLICIT_POLICY = ffi::X509_V_FLAG_EXPLICIT_POLICY as _;
@@ -157,32 +159,44 @@ impl X509VerifyParamRef {
         X509VerifyFlags::from_bits_truncate(bits)
     }
 
-    /// Sets the expected DNS hostname. An empty name or embedded NUL is invalid.
+    /// Sets the expected DNS hostname. It must be nonempty printable ASCII.
     /// A failed native update poisons this parameter object so verification fails closed.
+    ///
+    /// # Errors
+    /// Invalid reference name encoding or native parameter update failure.
     #[corresponds(X509_VERIFY_PARAM_set1_host)]
     pub fn set_host(&mut self, host: &str) -> Result<(), ErrorStack> {
         // SAFETY: the exclusively borrowed native object copies this
         // readable hostname, with the exact length even for an empty slice.
-        unsafe {
-            cvt(ffi::X509_VERIFY_PARAM_set1_host(
-                self.as_ptr(),
-                host.as_ptr().cast(),
-                host.len(),
+        let result = unsafe {
+            ffi::X509_VERIFY_PARAM_set1_host(self.as_ptr(), host.as_ptr().cast(), host.len())
+        };
+        if result == 1 {
+            Ok(())
+        } else {
+            Err(super::native_error_or(
+                "invalid hostname verification parameter",
             ))
         }
     }
 
-    /// Sets the expected email address. An empty address or embedded NUL is invalid.
+    /// Sets the expected email address. It must be nonempty printable ASCII.
     /// A failed native update poisons this parameter object so verification fails closed.
+    ///
+    /// # Errors
+    /// Invalid reference name encoding or native parameter update failure.
     #[corresponds(X509_VERIFY_PARAM_set1_email)]
     pub fn set_email(&mut self, email: &str) -> Result<(), ErrorStack> {
         // SAFETY: the exclusively borrowed native object copies this
         // readable address, with the exact length even for an empty slice.
-        unsafe {
-            cvt(ffi::X509_VERIFY_PARAM_set1_email(
-                self.as_ptr(),
-                email.as_ptr().cast(),
-                email.len(),
+        let result = unsafe {
+            ffi::X509_VERIFY_PARAM_set1_email(self.as_ptr(), email.as_ptr().cast(), email.len())
+        };
+        if result == 1 {
+            Ok(())
+        } else {
+            Err(super::native_error_or(
+                "invalid email address verification parameter",
             ))
         }
     }
@@ -288,6 +302,23 @@ fn validate_flags(flags: X509VerifyFlags) -> Result<(), ErrorStack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_reference_names_poison_verification_parameters() {
+        for invalid in ["", "a\0b", "a\x1f", "a\x7f", "exämple.com"] {
+            for set in [X509VerifyParamRef::set_host, X509VerifyParamRef::set_email] {
+                let mut params = X509VerifyParam::new().unwrap();
+                set(&mut params, "test@example.com").unwrap();
+                let error = set(&mut params, invalid).unwrap_err();
+                assert!(!error.errors().is_empty());
+                let mut copy = X509VerifyParam::new().unwrap();
+                assert!(copy.copy_from(&params).is_err());
+            }
+        }
+        let mut params = X509VerifyParam::new().unwrap();
+        params.set_host("xn--exmple-cua.com").unwrap();
+        params.set_email("test@example.com").unwrap();
+    }
 
     #[test]
     fn time_and_depth_are_independent_of_policy_flags() -> Result<(), ErrorStack> {

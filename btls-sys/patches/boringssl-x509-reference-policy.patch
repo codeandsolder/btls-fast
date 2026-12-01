@@ -1,0 +1,168 @@
+diff --git a/crypto/x509/x509_vpm.cc b/crypto/x509/x509_vpm.cc
+--- a/crypto/x509/x509_vpm.cc
++++ b/crypto/x509/x509_vpm.cc
+@@ -38,16 +38,24 @@
+ void str_free(char *s) { OPENSSL_free(s); }
+ 
++// Reference DNS names and email addresses use printable ASCII IA5 strings.
++// Validate before allocating or replacing a configured identity.
++bool valid_reference_name(const char *name, size_t len) {
++  if (name == nullptr || len == 0) {
++    return false;
++  }
++  for (size_t i = 0; i < len; i++) {
++    const unsigned char c = static_cast<unsigned char>(name[i]);
++    if (c < 0x20 || c > 0x7e) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ int int_x509_param_set_hosts(X509_VERIFY_PARAM *param, int mode,
+                              const char *name, size_t namelen) {
+   char *copy;
+ 
+-  if (name == nullptr || namelen == 0) {
+-    // Unlike OpenSSL, we reject trying to set or add an empty name.
+-    return 0;
+-  }
+-
+-  // Refuse names with embedded NUL bytes.
+-  // XXX: Do we need to push an error onto the error stack?
+-  if (name && OPENSSL_memchr(name, '\0', namelen)) {
++  if (!valid_reference_name(name, namelen)) {
+     return 0;
+   }
+@@ -396,5 +404,5 @@
+ int X509_VERIFY_PARAM_set1_email(X509_VERIFY_PARAM *param, const char *email,
+                                  size_t emaillen) {
+-  if (OPENSSL_memchr(email, '\0', emaillen) != nullptr ||
++  if (!valid_reference_name(email, emaillen) ||
+       !int_x509_param_set1(&param->email, &param->emaillen, email, emaillen)) {
+     param->poison = 1;
+@@ -421,6 +429,7 @@
+   size_t iplen;
+ 
+-  iplen = (size_t)x509v3_a2i_ipadd(ipout, ipasc);
++  iplen = ipasc == nullptr ? 0 : (size_t)x509v3_a2i_ipadd(ipout, ipasc);
+   if (iplen == 0) {
++    param->poison = 1;
+     return 0;
+   }
+diff --git a/crypto/x509/x509_vfy.cc b/crypto/x509/x509_vfy.cc
+--- a/crypto/x509/x509_vfy.cc
++++ b/crypto/x509/x509_vfy.cc
+@@ -820,5 +820,6 @@
+ 
+ int check_revocation(X509_STORE_CTX *ctx) {
+-  if (!(ctx->param->flags & X509_V_FLAG_CRL_CHECK) ||
++  if (!(ctx->param->flags &
++        (X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL)) ||
+       sk_X509_num(ctx->chain) <= 1) {
+     return 1;
+diff --git a/include/openssl/x509.h b/include/openssl/x509.h
+--- a/include/openssl/x509.h
++++ b/include/openssl/x509.h
+@@ -3247,6 +3247,5 @@
+ #define X509_V_FLAG_CRL_CHECK 0x4
+ // X509_V_FLAG_CRL_CHECK_ALL enables CRL lookup and checking for the entire
+-// certificate chain. `X509_V_FLAG_CRL_CHECK` must be set for this flag to take
+-// effect.
++// certificate chain except the trust anchor, even without X509_V_FLAG_CRL_CHECK.
+ #define X509_V_FLAG_CRL_CHECK_ALL 0x8
+ // X509_V_FLAG_IGNORE_CRITICAL ignores unhandled critical extensions. Do not use
+@@ -3361,5 +3360,6 @@
+ 
+ // X509_VERIFY_PARAM_set1_host configures `param` to check for the DNS name
+-// specified by `name`. It returns one on success and zero on error.
++// specified by `name`. It must be nonempty printable ASCII. It returns one
++// on success and zero on error. Failure poisons the verification parameters.
+ //
+ // By default, both subject alternative names and the subject's common name
+@@ -3374,5 +3374,6 @@
+ // X509_VERIFY_PARAM_add1_host adds `name` to the list of names checked by
+ // `param`. If any configured DNS name matches the certificate, verification
+-// succeeds. It returns one on success and zero on error.
++// succeeds. Names must be nonempty printable ASCII. It returns one on success
++// and zero on error. Failure poisons the verification parameters.
+ //
+ // By default, both subject alternative names and the subject's common name
+@@ -3398,5 +3399,6 @@
+ 
+ // X509_VERIFY_PARAM_set1_email configures `param` to check for the email
+-// address specified by `email`. It returns one on success and zero on error.
++// address specified by `email`. It must be nonempty printable ASCII. It returns
++// one on success and zero on error. Failure poisons the verification parameters.
+ //
+ // By default, both subject alternative names and the subject's email address
+@@ -3416,5 +3418,5 @@
+ // X509_VERIFY_PARAM_set1_ip_asc decodes `ipasc` as the ASCII representation of
+ // an IPv4 or IPv6 address, and configures `param` to check for it. It returns
+-// one on success and zero on error.
++// one on success and zero on error. Failure poisons the verification parameters.
+ OPENSSL_EXPORT int X509_VERIFY_PARAM_set1_ip_asc(X509_VERIFY_PARAM *param,
+                                                  const char *ipasc);
+diff --git a/crypto/x509/x509_test.cc b/crypto/x509/x509_test.cc
+--- a/crypto/x509/x509_test.cc
++++ b/crypto/x509/x509_test.cc
+@@ -1882,4 +1882,15 @@
+                        ASSERT_FALSE(test.func(param, "a", 2));
+                      }));
++
++    // Reference names must use the same printable ASCII encoding as SANs.
++    for (const std::string bad : {"a\x1f", "a\x7f", "a\xc3\xa9"}) {
++      ASSERT_EQ(X509_V_ERR_INVALID_CALL,
++                Verify(leaf.get(), {root.get()}, {}, empty_crls, 0,
++                       [&](X509_STORE_CTX *ctx) {
++                         X509_VERIFY_PARAM *param =
++                             X509_STORE_CTX_get0_param(ctx);
++                         ASSERT_FALSE(test.func(param, bad.data(), bad.size()));
++                       }));
++    }
+   }
+ 
+@@ -1919,4 +1930,11 @@
+                      X509_VERIFY_PARAM *param = X509_STORE_CTX_get0_param(ctx);
+                      ASSERT_FALSE(X509_VERIFY_PARAM_set1_ip(param, nullptr, 0));
++                   }));
++
++  ASSERT_EQ(X509_V_ERR_INVALID_CALL,
++            Verify(leaf.get(), {root.get()}, {}, empty_crls, 0,
++                   [](X509_STORE_CTX *ctx) {
++                     X509_VERIFY_PARAM *param = X509_STORE_CTX_get0_param(ctx);
++                     ASSERT_FALSE(X509_VERIFY_PARAM_set1_ip_asc(param, "invalid"));
+                    }));
+ 
+@@ -10990,24 +11008,24 @@
+                               X509_V_FLAG_CRL_CHECK));
+ 
+-  // X509_V_FLAG_CRL_CHECK_ALL` requires and CRLs for every certificate in the
+-  // path.
++  // X509_V_FLAG_CRL_CHECK_ALL independently requires CRLs for every
++  // certificate in the path except the trust anchor.
+   EXPECT_EQ(X509_V_ERR_UNABLE_TO_GET_CRL,
+             Verify(leaf.get(), {root.get()}, {ca.get()}, {},
+-                   X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
++                   X509_V_FLAG_CRL_CHECK_ALL));
+   EXPECT_EQ(X509_V_ERR_UNABLE_TO_GET_CRL,  // No CRL for root
+             Verify(leaf.get(), {root.get()}, {ca.get()}, {ca_crl_empty.get()},
+-                   X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
++                   X509_V_FLAG_CRL_CHECK_ALL));
+   EXPECT_EQ(X509_V_OK,
+             Verify(leaf.get(), {root.get()}, {ca.get()},
+                    {ca_crl_empty.get(), root_crl_empty.get()},
+-                   X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
++                   X509_V_FLAG_CRL_CHECK_ALL));
+   EXPECT_EQ(X509_V_ERR_CERT_REVOKED,
+             Verify(leaf.get(), {root.get()}, {ca.get()},
+                    {ca_crl_revoke_leaf.get(), root_crl_empty.get()},
+-                   X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
++                   X509_V_FLAG_CRL_CHECK_ALL));
+   EXPECT_EQ(X509_V_ERR_CERT_REVOKED,
+             Verify(leaf.get(), {root.get()}, {ca.get()},
+                    {ca_crl_empty.get(), root_crl_revoke_ca.get()},
+-                   X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
++                   X509_V_FLAG_CRL_CHECK_ALL));
+ 
+   // Revocation is not checked for the trust anchor, as this is not meaningful.
