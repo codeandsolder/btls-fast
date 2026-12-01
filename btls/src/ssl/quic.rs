@@ -239,14 +239,35 @@ impl Ssl {
 }
 
 impl SslRef {
+    /// Returns whether the native connection uses QUIC rather than a record BIO.
+    #[corresponds(SSL_is_quic)]
+    #[must_use = "Use the transport identity before selecting transport-specific operations."]
+    pub fn is_quic(&self) -> bool {
+        // SAFETY: the live SSL is borrowed for a read-only native query.
+        unsafe { ffi::SSL_is_quic(self.as_ptr()) != 0 }
+    }
+
+    fn require_quic(&self) -> Result<(), ErrorStack> {
+        if self.is_quic() {
+            Ok(())
+        } else {
+            Err(ErrorStack::internal_error_str(
+                "connection does not use QUIC",
+            ))
+        }
+    }
+
     /// Sets the transport parameters this endpoint sends
     /// ([RFC 9001 §8.2](https://www.rfc-editor.org/rfc/rfc9001#section-8.2)).
     #[corresponds(SSL_set_quic_transport_params)]
     ///
     /// # Errors
     ///
-    /// The native connection may reject the parameter bytes or current state.
+    /// The connection is not a QUIC connection, its handshake configuration
+    /// has been discarded, or native allocation fails.
     pub fn set_quic_transport_params(&mut self, params: &[u8]) -> Result<(), ErrorStack> {
+        self.require_quic()?;
+        self.require_handshake_config()?;
         // SAFETY: Native copies this readable parameter slice during an exclusive SSL borrow.
         unsafe {
             cvt(ffi::SSL_set_quic_transport_params(
@@ -279,9 +300,10 @@ impl SslRef {
     /// standard 57, for draft versions of QUIC.
     ///
     /// # Errors
-    /// The native handshake configuration has been discarded.
+    /// The connection is not a QUIC connection or its native handshake configuration has been discarded.
     #[corresponds(SSL_set_quic_use_legacy_codepoint)]
     pub fn set_quic_use_legacy_codepoint(&mut self, use_legacy: bool) -> Result<(), ErrorStack> {
+        self.require_quic()?;
         self.require_handshake_config()?;
         // SAFETY: the connection is exclusively borrowed, and bool converts
         // infallibly to the C ABI integer flag.
@@ -298,8 +320,11 @@ impl SslRef {
     ///
     /// # Errors
     ///
-    /// The native connection may reject the early-data context or its state.
+    /// The connection is not a QUIC connection, its handshake configuration
+    /// has been discarded, or native allocation fails.
     pub fn set_quic_early_data_context(&mut self, context: &[u8]) -> Result<(), ErrorStack> {
+        self.require_quic()?;
+        self.require_handshake_config()?;
         // SAFETY: The connection is exclusive and native copies the readable context slice.
         unsafe {
             cvt(ffi::SSL_set_quic_early_data_context(
@@ -312,31 +337,48 @@ impl SslRef {
 
     /// Returns the level that peer handshake data is expected at.
     ///
-    /// BoringSSL asserts that the connection is a QUIC one in debug builds.
+    /// # Errors
+    /// The connection is not a QUIC connection.
     #[corresponds(SSL_quic_read_level)]
-    #[must_use = "Use the returned handshake or negotiated protocol data to inspect or drive the connection."]
-    pub fn quic_read_level(&self) -> QuicEncryptionLevel {
-        // SAFETY: The native QUIC session is live and shared-borrowed.
-        QuicEncryptionLevel(unsafe { ffi::SSL_quic_read_level(self.as_ptr()) })
+    pub fn quic_read_level(&self) -> Result<QuicEncryptionLevel, ErrorStack> {
+        self.require_quic()?;
+        // SAFETY: the live connection was checked to use QUIC.
+        Ok(QuicEncryptionLevel(unsafe {
+            ffi::SSL_quic_read_level(self.as_ptr())
+        }))
     }
 
     /// Returns the level that handshake data is written at.
     ///
-    /// BoringSSL asserts that the connection is a QUIC one in debug builds.
+    /// # Errors
+    /// The connection is not a QUIC connection.
     #[corresponds(SSL_quic_write_level)]
-    #[must_use = "Use the returned handshake or negotiated protocol data to inspect or drive the connection."]
-    pub fn quic_write_level(&self) -> QuicEncryptionLevel {
-        // SAFETY: The native QUIC session is live and shared-borrowed.
-        QuicEncryptionLevel(unsafe { ffi::SSL_quic_write_level(self.as_ptr()) })
+    pub fn quic_write_level(&self) -> Result<QuicEncryptionLevel, ErrorStack> {
+        self.require_quic()?;
+        // SAFETY: the live connection was checked to use QUIC.
+        Ok(QuicEncryptionLevel(unsafe {
+            ffi::SSL_quic_write_level(self.as_ptr())
+        }))
     }
 
     /// Returns the most handshake data the peer may send at `level`, to bound buffering
     /// ([RFC 9000 §7.5](https://www.rfc-editor.org/rfc/rfc9000#section-7.5)).
+    ///
+    /// # Errors
+    /// The connection is not a QUIC connection, or the server's handshake
+    /// configuration needed to determine its handshake-level limit has been discarded.
     #[corresponds(SSL_quic_max_handshake_flight_len)]
-    #[must_use = "Use the returned length or capacity to size buffers or validate input."]
-    pub fn quic_max_handshake_flight_len(&self, level: QuicEncryptionLevel) -> usize {
-        // SAFETY: the native QUIC session stays borrowed for this size query.
-        unsafe { ffi::SSL_quic_max_handshake_flight_len(self.as_ptr(), level.0) }
+    pub fn quic_max_handshake_flight_len(
+        &self,
+        level: QuicEncryptionLevel,
+    ) -> Result<usize, ErrorStack> {
+        self.require_quic()?;
+        if level == QuicEncryptionLevel::HANDSHAKE && self.is_server() {
+            self.require_handshake_config()?;
+        }
+        // SAFETY: this is a live QUIC connection. For a server handshake-level
+        // query, native reads the verification mode from the retained configuration.
+        Ok(unsafe { ffi::SSL_quic_max_handshake_flight_len(self.as_ptr(), level.0) })
     }
 }
 
