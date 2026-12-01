@@ -46,3 +46,4 @@ always boringssl-ec-point-group.patch
 always boringssl-checked-alt-names.patch
 always boringssl-encrypted-key-algorithms.patch
 always boringssl-pem-exact-blocks.patch
+always boringssl-trust-anchor-framing.patch

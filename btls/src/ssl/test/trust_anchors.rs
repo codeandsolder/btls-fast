@@ -142,6 +142,36 @@ fn malformed_requested_trust_anchors_are_rejected() {
     }
 }
 
+#[test]
+fn trust_anchor_list_bounds_and_encoding() {
+    // All entries are well-formed relative OIDs, but the aggregate list
+    // cannot fit the 16-bit extension payload.
+    let oversized = b"\x01a".repeat(32_768);
+    let too_long_id = [33; 34];
+    let invalid = [
+        oversized.as_slice(),
+        too_long_id.as_slice(),
+        &b"\x01\x80"[..],
+        &b"\x02\x80a"[..],
+    ];
+    let mut context = SslContext::builder(SslMethod::tls()).unwrap();
+    context.set_requested_trust_anchors(CONTEXT_IDS).unwrap();
+    context.set_available_trust_anchors(CONTEXT_IDS).unwrap();
+    for ids in invalid {
+        assert!(context.set_requested_trust_anchors(ids).is_err());
+        assert!(context.set_available_trust_anchors(ids).is_err());
+    }
+    assert!(context.set_available_trust_anchors(b"").is_err());
+    let mut ssl = Ssl::new(&context.build()).unwrap();
+    for ids in invalid {
+        assert!(ssl.set_requested_trust_anchors(ids).is_err());
+        assert!(ssl.set_available_trust_anchors(ids).is_err());
+    }
+    assert!(ssl.set_available_trust_anchors(b"").is_err());
+    ssl.set_requested_trust_anchors(b"").unwrap();
+    ssl.set_available_trust_anchors(CONNECTION_IDS).unwrap();
+}
+
 /// A client whose requested trust anchors the server cannot match learns which ones it can,
 /// during verification, to retry with them.
 #[test]
@@ -153,6 +183,7 @@ fn peer_available_trust_anchors_for_retry() {
         .ctx()
         .set_available_trust_anchors(CONTEXT_IDS)
         .unwrap();
+    assert!(server.ctx().set_available_trust_anchors(b"\x00").is_err());
     let server = server.build();
 
     let mut client = server.client();

@@ -1,0 +1,120 @@
+diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
+--- a/ssl/ssl_lib.cc
++++ b/ssl/ssl_lib.cc
+@@ -3983,12 +3983,26 @@
+ }
+ 
++// The list is nested in a two-byte length-prefixed extension payload.
++// Always construct a replacement before modifying the configuration.
++static bool copy_trust_anchor_list(Array<uint8_t> *out,
++                                   Span<const uint8_t> ids,
++                                   bool allow_empty) {
++  if ((!allow_empty && ids.empty()) || ids.size() > UINT16_MAX - 2 ||
++      !ssl_is_valid_trust_anchor_list(ids)) {
++    OPENSSL_PUT_ERROR(SSL, SSL_R_INVALID_TRUST_ANCHOR_LIST);
++    return false;
++  }
++  Array<uint8_t> copy;
++  if (!copy.CopyFrom(ids)) {
++    return false;
++  }
++  *out = std::move(copy);
++  return true;
++}
++
+ int SSL_CTX_set1_available_trust_anchors(SSL_CTX *ctx, const uint8_t *ids,
+                                          size_t ids_len) {
+-  auto span = Span(ids, ids_len);
+-  if (span.empty() || !ssl_is_valid_trust_anchor_list(span)) {
+-    OPENSSL_PUT_ERROR(SSL, SSL_R_INVALID_TRUST_ANCHOR_LIST);
+-    return 0;
+-  }
+-  return FromOpaque(ctx)->cert->available_trust_anchors.CopyFrom(span);
++  return copy_trust_anchor_list(&FromOpaque(ctx)->cert->available_trust_anchors,
++                                Span(ids, ids_len), /*allow_empty=*/false);
+ }
+ 
+@@ -3996,23 +4010,16 @@
+                                      size_t ids_len) {
+   if (!FromOpaque(ssl)->config) {
+-    return 0;
+-  }
+-  auto span = Span(ids, ids_len);
+-  if (span.empty() || !ssl_is_valid_trust_anchor_list(span)) {
+-    OPENSSL_PUT_ERROR(SSL, SSL_R_INVALID_TRUST_ANCHOR_LIST);
+-    return 0;
+-  }
+-  return FromOpaque(ssl)->config->cert->available_trust_anchors.CopyFrom(span);
++    OPENSSL_PUT_ERROR(SSL, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
++    return 0;
++  }
++  return copy_trust_anchor_list(
++      &FromOpaque(ssl)->config->cert->available_trust_anchors,
++      Span(ids, ids_len), /*allow_empty=*/false);
+ }
+ 
+ int SSL_CTX_set1_requested_trust_anchors(SSL_CTX *ctx, const uint8_t *ids,
+                                          size_t ids_len) {
+-  auto span = Span(ids, ids_len);
+-  if (!ssl_is_valid_trust_anchor_list(span)) {
+-    OPENSSL_PUT_ERROR(SSL, SSL_R_INVALID_TRUST_ANCHOR_LIST);
+-    return 0;
+-  }
+   Array<uint8_t> copy;
+-  if (!copy.CopyFrom(span)) {
++  if (!copy_trust_anchor_list(&copy, Span(ids, ids_len), /*allow_empty=*/true)) {
+     return 0;
+   }
+@@ -4024,13 +4031,9 @@
+                                      size_t ids_len) {
+   if (!FromOpaque(ssl)->config) {
+-    return 0;
+-  }
+-  auto span = Span(ids, ids_len);
+-  if (!ssl_is_valid_trust_anchor_list(span)) {
+-    OPENSSL_PUT_ERROR(SSL, SSL_R_INVALID_TRUST_ANCHOR_LIST);
++    OPENSSL_PUT_ERROR(SSL, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
+     return 0;
+   }
+   Array<uint8_t> copy;
+-  if (!copy.CopyFrom(span)) {
++  if (!copy_trust_anchor_list(&copy, Span(ids, ids_len), /*allow_empty=*/true)) {
+     return 0;
+   }
+diff --git a/ssl/ssl_credential.cc b/ssl/ssl_credential.cc
+--- a/ssl/ssl_credential.cc
++++ b/ssl/ssl_credential.cc
+@@ -798,9 +798,9 @@
+   }
+ 
+-  if (!cred_impl->trust_anchor_id.CopyFrom(Span(id, id_len))) {
+-    OPENSSL_PUT_ERROR(SSL, ERR_R_MALLOC_FAILURE);
+-    return 0;
+-  }
+-
++  Array<uint8_t> replacement;
++  if (!replacement.CopyFrom(Span(id, id_len))) {
++    return 0;
++  }
++  cred_impl->trust_anchor_id = std::move(replacement);
+   return 1;
+ }
+diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
+--- a/include/openssl/ssl.h
++++ b/include/openssl/ssl.h
+@@ -3390,5 +3390,6 @@
+ // `ids`. It returns one on success and zero on error. `ids` must be a list of
+ // trust anchor IDs in wire-format (a series of non-empty, 8-bit length-prefixed
+-// strings).
++// strings). The list must fit the extension payload. On failure, the old
++// configuration is preserved.
+ //
+ // See Section 5.2 of draft-ietf-tls-trust-anchor-ids-06 for guidance on
+@@ -3449,5 +3450,6 @@
+ // presented certificate is unacceptable. `ids` must be a non-empty list of
+ // trust anchor IDs in wire-format (a series of non-empty, 8-bit length-prefixed
+-// strings), in order of decreasing preference.
++// strings), in order of decreasing preference. The list must fit the extension
++// payload. On failure, the previous configuration is preserved.
+ //
+ // Most applications will not need to call this. If not configured, BoringSSL
