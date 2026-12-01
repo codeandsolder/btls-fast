@@ -1339,7 +1339,7 @@ impl SslContextBuilder {
 
     /// Sets the certificate verification depth.
     ///
-    /// If the peer's certificate chain is longer than this value, verification will fail.
+    /// Limits intermediate certificates, excluding the target and trust anchor.
     ///
     /// # Errors
     /// The context does not support X.509 certificates or the depth exceeds the signed native integer range.
@@ -3761,7 +3761,7 @@ impl SslRef {
 
     /// Sets the certificate verification depth.
     ///
-    /// If the peer's certificate chain is longer than this value, verification will fail.
+    /// Limits intermediate certificates, excluding the target and trust anchor.
     ///
     /// # Errors
     /// The context does not support X.509 certificates or the depth exceeds the signed native integer range.

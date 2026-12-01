@@ -116,11 +116,10 @@ impl X509StoreBuilderRef {
     ///
     /// # Errors
     ///
-    /// Returns an error if native certificate-store configuration fails.
+    /// Unknown or unsupported flags, or a native parameter update failure.
     #[corresponds(X509_STORE_set_flags)]
     pub fn set_flags(&mut self, flags: X509VerifyFlags) -> Result<(), ErrorStack> {
-        // SAFETY: the native certificate store is exclusively borrowed.
-        unsafe { cvt(ffi::X509_STORE_set_flags(self.as_ptr(), flags.bits())) }
+        self.verify_param_mut().set_flags(flags)
     }
 
     /// Returns a mutable reference to the X509 verification configuration.

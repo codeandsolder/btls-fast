@@ -198,7 +198,11 @@ impl X509StoreContextRef {
         Ok(())
     }
 
-    /// Returns the verify result of the context.
+    /// Returns the native verification status recorded in the context.
+    ///
+    /// A successful status alone is not evidence that verification has run.
+    /// Use the return value of [`Self::verify_cert`] to determine whether a
+    /// verification operation succeeded.
     #[corresponds(X509_STORE_CTX_get_error)]
     pub fn verify_result(&self) -> X509VerifyResult {
         // SAFETY: The live store context returns an integer error code; decoding it does not borrow native storage.
@@ -331,28 +335,47 @@ impl X509StoreContextRef {
         }
     }
 
-    /// Sets the X509 verification configuration.
+    /// Replaces the X.509 verification parameters before verification begins.
+    ///
+    /// # Errors
+    /// The context is uninitialized or verification has already begun.
     #[corresponds(X509_STORE_CTX_set0_param)]
-    pub fn set_verify_param(&mut self, param: X509VerifyParam) {
-        // SAFETY: The native setter takes ownership of the consumed verification parameter; the context is exclusively borrowed.
+    pub fn set_verify_param(&mut self, param: X509VerifyParam) -> Result<(), ErrorStack> {
+        self.require_fresh_verification()?;
+        // SAFETY: the initialized context is exclusively borrowed and has
+        // not built a chain. No in-progress native verification can hold a
+        // reference to the old parameters. The setter consumes the new owner.
         unsafe { ffi::X509_STORE_CTX_set0_param(self.as_ptr(), param.into_ptr()) }
+        Ok(())
     }
 
     /// Verifies the stored certificate.
     ///
-    /// Returns `true` if verification succeeds. The `error` method will return the specific
-    /// validation error if the certificate was not valid.
+    /// Returns `Ok(true)` on success or `Ok(false)` when the native verifier
+    /// rejects the chain. Inspect [`Self::verify_result`] for the rejection reason.
+    /// Initialize or reset the context before each verification.
     ///
-    /// This will only work inside of a call to `init`.
+    /// # Errors
+    /// The context is uninitialized, or verification has already begun.
     #[corresponds(X509_verify_cert)]
     pub fn verify_cert(&mut self) -> Result<bool, ErrorStack> {
-        if self.verify_param().is_none() {
+        self.require_fresh_verification()?;
+        // SAFETY: the native context is initialized and has no built chain.
+        unsafe { cvt_n(ffi::X509_verify_cert(self.as_ptr())).map(|n| n != 0) }
+    }
+
+    fn require_fresh_verification(&self) -> Result<(), ErrorStack> {
+        if self.cert().is_none() || self.verify_param().is_none() {
             return Err(ErrorStack::internal_error_str(
                 "certificate context is uninitialized",
             ));
         }
-        // SAFETY: the live native context has initialized verification parameters.
-        unsafe { cvt_n(ffi::X509_verify_cert(self.as_ptr())).map(|n| n != 0) }
+        if self.chain().is_some() {
+            return Err(ErrorStack::internal_error_str(
+                "certificate verification has already begun",
+            ));
+        }
+        Ok(())
     }
 
     /// Set the verify result of the context.
@@ -395,7 +418,10 @@ impl X509StoreContextRef {
         u32::try_from(unsafe { ffi::X509_STORE_CTX_get_error_depth(self.as_ptr()) }).ok()
     }
 
-    /// Returns a reference to a complete valid `X509` certificate chain.
+    /// Returns the chain built so far by the native verifier.
+    ///
+    /// It is a verified chain only after successful verification. On failure
+    /// or during a per-certificate callback it may be incomplete or untrusted.
     #[corresponds(X509_STORE_CTX_get0_chain)]
     #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
     pub fn chain(&self) -> Option<&StackRef<X509>> {

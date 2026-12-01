@@ -14,7 +14,7 @@ use crate::x509::extension::{
     SubjectKeyIdentifier,
 };
 use crate::x509::store::X509StoreBuilder;
-use crate::x509::verify::X509CheckFlags;
+use crate::x509::verify::{X509CheckFlags, X509VerifyParam};
 use crate::x509::{
     GeneralName, X509, X509Extension, X509ExtensionRef, X509Name, X509Ref, X509Req,
     X509StoreContext,
@@ -798,6 +798,13 @@ fn test_verify_cert() {
 
     context.reset_with_context_data(store, cert, chain).unwrap();
     assert!(context.verify_cert().unwrap());
+    assert!(context.verify_cert().is_err());
+    assert!(
+        context
+            .set_verify_param(X509VerifyParam::new().unwrap())
+            .is_err()
+    );
+    assert!(context.verify_result().is_ok());
 }
 
 #[test]
@@ -896,6 +903,12 @@ fn uninitialized_context_and_panicking_ex_data_drop() {
     assert!(context.verify_param().is_none());
     assert!(context.verify_param_mut().is_none());
     assert!(context.verify_cert().is_err());
+    assert!(
+        context
+            .set_verify_param(X509VerifyParam::new().unwrap())
+            .is_err()
+    );
+    assert!(context.verify_param().is_none());
     let called = Arc::new(AtomicBool::new(false));
     let index = X509StoreContext::new_ex_index().unwrap();
     context
