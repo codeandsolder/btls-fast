@@ -439,6 +439,7 @@ where
     }
 
     to_der! {
+        secret,
         /// Serializes the private key to a DER-encoded key type specific format.
         #[corresponds(i2d_PrivateKey)]
         private_key_to_der,
@@ -945,19 +946,19 @@ mod tests {
     fn private_pem_rejects_trailing_decoded_bytes() {
         let key = PKey::generate(KeyAlgorithm::EcP256).unwrap();
         let password = b"fixture-password";
-        for (label, mut der) in [
-            (c"PRIVATE KEY", key.private_key_to_der_pkcs8().unwrap()),
-            (c"EC PRIVATE KEY", key.private_key_to_der().unwrap()),
-            (
-                c"ENCRYPTED PRIVATE KEY",
-                key.private_key_to_der_pkcs8_passphrase(Cipher::aes_128_cbc(), password)
-                    .unwrap(),
-            ),
+        let pkcs8 = key.private_key_to_der_pkcs8().unwrap();
+        let sec1 = key.private_key_to_der().unwrap();
+        let encrypted = key
+            .private_key_to_der_pkcs8_passphrase(Cipher::aes_128_cbc(), password)
+            .unwrap();
+        for (label, bytes) in [
+            (c"PRIVATE KEY", pkcs8.as_ref()),
+            (c"EC PRIVATE KEY", sec1.as_ref()),
+            (c"ENCRYPTED PRIVATE KEY", encrypted.as_slice()),
         ] {
             for trailing in [false, true] {
-                if trailing {
-                    der.push(0);
-                }
+                let mut der = SecretBytes::zeroed(bytes.len() + usize::from(trailing)).unwrap();
+                der[..bytes.len()].copy_from_slice(bytes);
                 let bio = crate::bio::MemBio::new().unwrap();
                 // SAFETY: the live BIO, NUL-terminated label/header and
                 // initialized DER buffer survive the synchronous PEM writer.
@@ -980,7 +981,6 @@ mod tests {
                     assert!(parsed.unwrap().public_eq(&key));
                 }
             }
-            crate::util::cleanse(&mut der);
         }
     }
 
@@ -1097,13 +1097,13 @@ mod tests {
         let bob = PKey::generate(KeyAlgorithm::X25519).unwrap();
 
         let mut alice_deriver = Deriver::new(&alice, &bob).unwrap();
-        let shared_alice = alice_deriver.derive_to_vec().unwrap();
+        let shared_alice = alice_deriver.derive_owned().unwrap();
 
         let mut bob_deriver = Deriver::new(&bob, &alice).unwrap();
-        let shared_bob = bob_deriver.derive_to_vec().unwrap();
+        let shared_bob = bob_deriver.derive_owned().unwrap();
 
         assert!(!shared_alice.is_empty());
-        assert_eq!(shared_alice, shared_bob);
+        assert_eq!(shared_alice.as_ref(), shared_bob.as_ref());
     }
 
     #[test]

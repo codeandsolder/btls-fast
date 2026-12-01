@@ -183,6 +183,7 @@ where
     }
 
     to_der! {
+        secret,
         /// Serializes the private key to a DER-encoded PKCS#1 RSAPrivateKey structure.
         #[corresponds(i2d_RSAPrivateKey)]
         private_key_to_der,
@@ -663,10 +664,11 @@ mod test {
             key.public_encrypt(b"message", &mut [0; 1], Padding::PKCS1)
                 .is_err()
         );
-        let mut der = key.private_key_to_der().unwrap();
+        let der = key.private_key_to_der().unwrap();
         assert!(Rsa::private_key_from_der(&der).is_ok());
-        der.push(0);
-        assert!(Rsa::private_key_from_der(&der).is_err());
+        let mut trailing = crate::SecretBytes::zeroed(der.len() + 1).unwrap();
+        trailing[..der.len()].copy_from_slice(&der);
+        assert!(Rsa::private_key_from_der(&trailing).is_err());
     }
 
     #[test]

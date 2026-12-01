@@ -41,8 +41,9 @@ macro_rules! private_key_to_pem {
         ///
         /// # Errors
         ///
-        /// The object cannot be serialized or the native output allocation fails.
-        pub fn $n(&self) -> Result<Vec<u8>, crate::error::ErrorStack> {
+        /// The object cannot be serialized or output allocation fails.
+        /// The returned cleartext is cleansed on drop.
+        pub fn $n(&self) -> Result<crate::SecretBytes, crate::error::ErrorStack> {
             // SAFETY: The borrowed native object remains valid. The owned memory BIO
             // receives output, which is copied before the BIO is released.
             unsafe {
@@ -54,7 +55,7 @@ macro_rules! private_key_to_pem {
                         -1,
                         None,
                         ptr::null_mut()))?;
-                Ok(bio.get_buf()?.to_owned())
+                crate::SecretBytes::from_slice(bio.get_buf()?)
             }
         }
 
@@ -105,13 +106,19 @@ macro_rules! to_pem {
 }
 
 macro_rules! to_der {
+    (secret, $(#[$m:meta])* $n:ident, $f:path) => {
+        to_der!(@impl crate::SecretBytes, copy_secret, $(#[$m])* $n, $f);
+    };
     ($(#[$m:meta])* $n:ident, $f:path) => {
+        to_der!(@impl Vec<u8>, copy, $(#[$m])* $n, $f);
+    };
+    (@impl $output:ty, $copy:ident, $(#[$m:meta])* $n:ident, $f:path) => {
         $(#[$m])*
         ///
         /// # Errors
         ///
         /// The native object cannot be serialized or its output allocation fails.
-        pub fn $n(&self) -> Result<Vec<u8>, crate::error::ErrorStack> {
+        pub fn $n(&self) -> Result<$output, crate::error::ErrorStack> {
             let mut output = crate::util::NativeBuffer::new();
             // SAFETY: These are i2d_SAMPLE-compatible native encoders; passing
             // a null output slot requests an owned allocation with its actual
@@ -121,7 +128,7 @@ macro_rules! to_der {
                     ::foreign_types::ForeignTypeRef::as_ptr(self),
                     output.output(),
                 ))?;
-                output.copy(len.get())
+                output.$copy(len.get())
             }
         }
     };

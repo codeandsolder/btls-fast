@@ -506,6 +506,7 @@ where
     }
 
     to_der! {
+        secret,
         /// Serializes the private key into a DER-encoded ECPrivateKey structure.
         #[corresponds(i2d_ECPrivateKey)]
         private_key_to_der,
