@@ -165,18 +165,27 @@ foreign_type_and_impl_send_sync! {
 }
 
 impl EcPointRef {
+    /// Borrows the group retained by this native point.
+    #[corresponds(EC_POINT_get0_group)]
+    #[must_use = "Use the group for curve parameters or constructing related points."]
+    pub fn group(&self) -> &EcGroupRef {
+        // SAFETY: every live native point retains its immutable group, or is
+        // a generator borrowed from that group; the reference cannot outlive self.
+        unsafe { EcGroupRef::from_ptr(ffi::EC_POINT_get0_group(self.as_ptr()).cast_mut()) }
+    }
+
     /// Computes `a + b`, storing the result in `self`.
     ///
     /// # Errors
     ///
-    /// The operands or destination belong to an incompatible group.
+    /// An operand belongs to an incompatible group.
     #[corresponds(EC_POINT_add)]
-    pub fn add(&mut self, group: &EcGroupRef, a: &Self, b: &Self) -> Result<(), ErrorStack> {
+    pub fn add(&mut self, a: &Self, b: &Self) -> Result<(), ErrorStack> {
         // SAFETY: Both point inputs and group are borrowed; destination is exclusive.
         // Native checks group compatibility.
         unsafe {
             cvt(ffi::EC_POINT_add(
-                group.as_ptr(),
+                self.group().as_ptr(),
                 self.as_ptr(),
                 a.as_ptr(),
                 b.as_ptr(),
@@ -192,11 +201,10 @@ impl EcPointRef {
     ///
     /// # Errors
     ///
-    /// Any point belongs to an incompatible group or native scalar processing fails.
+    /// An operand belongs to an incompatible group or native scalar processing fails.
     #[corresponds(EC_POINT_mul)]
     pub fn mul(
         &mut self,
-        group: &EcGroupRef,
         q: &Self,
         m: &BigNumRef,
         ctx: &mut BigNumContextRef,
@@ -206,7 +214,7 @@ impl EcPointRef {
         // requested terms.
         unsafe {
             cvt(ffi::EC_POINT_mul(
-                group.as_ptr(),
+                self.group().as_ptr(),
                 self.as_ptr(),
                 ptr::null(),
                 q.as_ptr(),
@@ -223,10 +231,9 @@ impl EcPointRef {
     ///
     /// # Errors
     ///
-    /// The destination belongs to an incompatible group or native scalar processing fails.
+    /// Native scalar processing fails.
     pub fn mul_generator(
         &mut self,
-        group: &EcGroupRef,
         n: &BigNumRef,
         ctx: &mut BigNumContextRef,
     ) -> Result<(), ErrorStack> {
@@ -235,7 +242,7 @@ impl EcPointRef {
         // requested terms.
         unsafe {
             cvt(ffi::EC_POINT_mul(
-                group.as_ptr(),
+                self.group().as_ptr(),
                 self.as_ptr(),
                 n.as_ptr(),
                 ptr::null(),
@@ -252,10 +259,9 @@ impl EcPointRef {
     ///
     /// # Errors
     ///
-    /// Any point belongs to an incompatible group or native scalar processing fails.
+    /// An operand belongs to an incompatible group or native scalar processing fails.
     pub fn mul_full(
         &mut self,
-        group: &EcGroupRef,
         n: &BigNumRef,
         q: &Self,
         m: &BigNumRef,
@@ -266,7 +272,7 @@ impl EcPointRef {
         // requested terms.
         unsafe {
             cvt(ffi::EC_POINT_mul(
-                group.as_ptr(),
+                self.group().as_ptr(),
                 self.as_ptr(),
                 n.as_ptr(),
                 q.as_ptr(),
@@ -280,14 +286,14 @@ impl EcPointRef {
     ///
     /// # Errors
     ///
-    /// The point belongs to an incompatible group.
+    /// Native inversion fails.
     #[corresponds(EC_POINT_invert)]
-    pub fn invert(&mut self, group: &EcGroupRef) -> Result<(), ErrorStack> {
+    pub fn invert(&mut self) -> Result<(), ErrorStack> {
         // SAFETY: The destination is exclusive and the live group is immutable; native
         // validates their compatibility.
         unsafe {
             cvt(ffi::EC_POINT_invert(
-                group.as_ptr(),
+                self.group().as_ptr(),
                 self.as_ptr(),
                 ptr::null_mut(),
             ))
@@ -298,18 +304,14 @@ impl EcPointRef {
     ///
     /// # Errors
     ///
-    /// The group is incompatible, the point is at infinity, or encoding or allocation fails.
+    /// The point is at infinity, or encoding or allocation fails.
     #[corresponds(EC_POINT_point2oct)]
-    pub fn to_bytes(
-        &self,
-        group: &EcGroupRef,
-        form: PointConversionForm,
-    ) -> Result<Vec<u8>, ErrorStack> {
+    pub fn to_bytes(&self, form: PointConversionForm) -> Result<Vec<u8>, ErrorStack> {
         // SAFETY: group and point stay alive and immutable. Native's null
         // output query returns the exact capacity without converting coordinates.
         let capacity = unsafe {
             ffi::EC_POINT_point2oct(
-                group.as_ptr(),
+                self.group().as_ptr(),
                 self.as_ptr(),
                 form.0,
                 ptr::null_mut(),
@@ -328,7 +330,7 @@ impl EcPointRef {
         // serializer writes at most that length, returning the initialized count.
         let written = unsafe {
             ffi::EC_POINT_point2oct(
-                group.as_ptr(),
+                self.group().as_ptr(),
                 self.as_ptr(),
                 form.0,
                 bytes.as_mut_ptr(),
@@ -349,35 +351,36 @@ impl EcPointRef {
         Ok(bytes)
     }
 
-    /// Creates a new point on the specified curve with the same value.
+    /// Creates a new point on this curve with the same value.
     ///
     /// # Errors
     ///
-    /// The group is incompatible or native point allocation fails.
+    /// Native point allocation fails.
     #[corresponds(EC_POINT_dup)]
-    pub fn to_owned(&self, group: &EcGroupRef) -> Result<EcPoint, ErrorStack> {
+    pub fn to_owned(&self) -> Result<EcPoint, ErrorStack> {
         // SAFETY: Native duplicates the borrowed point into an owned result, retaining
         // its group reference.
         unsafe {
-            cvt_p(ffi::EC_POINT_dup(self.as_ptr(), group.as_ptr())).map(|p| EcPoint::from_ptr(p))
+            cvt_p(ffi::EC_POINT_dup(self.as_ptr(), self.group().as_ptr()))
+                .map(|p| EcPoint::from_ptr(p))
         }
     }
 
     /// Determines if this point is equal to another.
     ///
-    /// OpenSSL doucmentation at [`EC_POINT_cmp`]
+    /// OpenSSL documentation at [`EC_POINT_cmp`]
     ///
     /// [`EC_POINT_cmp`]: https://www.openssl.org/docs/man1.1.0/crypto/EC_POINT_cmp.html
     ///
     /// # Errors
     ///
-    /// Either point belongs to an incompatible group.
-    pub fn eq(&self, group: &EcGroupRef, other: &Self) -> Result<bool, ErrorStack> {
+    /// The other point belongs to an incompatible group.
+    pub fn try_eq(&self, other: &Self) -> Result<bool, ErrorStack> {
         // SAFETY: All three inputs are live and immutable; native validates group
         // compatibility before comparison.
         unsafe {
             let res = cvt_n(ffi::EC_POINT_cmp(
-                group.as_ptr(),
+                self.group().as_ptr(),
                 self.as_ptr(),
                 other.as_ptr(),
                 ptr::null_mut(),
@@ -392,11 +395,10 @@ impl EcPointRef {
     ///
     /// # Errors
     ///
-    /// Returns an error for a mismatched curve, point at infinity, or native allocation failure.
+    /// Returns an error for a point at infinity or native allocation failure.
     #[corresponds(EC_POINT_get_affine_coordinates)]
     pub fn affine_coordinates(
         &self,
-        group: &EcGroupRef,
         x: Option<&mut BigNumRef>,
         y: Option<&mut BigNumRef>,
     ) -> Result<(), ErrorStack> {
@@ -405,7 +407,7 @@ impl EcPointRef {
         // null outputs and checks that the point belongs to the group.
         unsafe {
             cvt(ffi::EC_POINT_get_affine_coordinates(
-                group.as_ptr(),
+                self.group().as_ptr(),
                 self.as_ptr(),
                 x.map_or(ptr::null_mut(), |value| value.as_ptr()),
                 y.map_or(ptr::null_mut(), |value| value.as_ptr()),
@@ -415,23 +417,24 @@ impl EcPointRef {
     }
 
     /// Tests whether this point is at infinity.
-    /// An incompatible group also returns false.
     #[corresponds(EC_POINT_is_at_infinity)]
     #[must_use = "Use this predicate to decide how to handle the current value or connection."]
-    pub fn is_infinity(&self, group: &EcGroupRef) -> bool {
+    pub fn is_infinity(&self) -> bool {
         // SAFETY: The point and group are live and immutable; native validates group
         // compatibility.
-        unsafe { ffi::EC_POINT_is_at_infinity(group.as_ptr(), self.as_ptr()) == 1 }
+        unsafe { ffi::EC_POINT_is_at_infinity(self.group().as_ptr(), self.as_ptr()) == 1 }
     }
 
     /// Tests whether the point belongs to this curve.
     ///
-    /// The native API returns false for an incompatible group or any other failure.
+    /// The point at infinity belongs to the curve.
     #[corresponds(EC_POINT_is_on_curve)]
     #[must_use = "Use the curve-membership result when validating a point."]
-    pub fn is_on_curve(&self, group: &EcGroupRef) -> bool {
+    pub fn is_on_curve(&self) -> bool {
         // SAFETY: both native objects are borrowed, and native validates compatibility.
-        unsafe { ffi::EC_POINT_is_on_curve(group.as_ptr(), self.as_ptr(), ptr::null_mut()) == 1 }
+        unsafe {
+            ffi::EC_POINT_is_on_curve(self.group().as_ptr(), self.as_ptr(), ptr::null_mut()) == 1
+        }
     }
 }
 
@@ -631,7 +634,7 @@ impl EcKey<Params> {
 }
 
 impl EcKey<Public> {
-    /// Constructs an `EcKey` from the specified group with the associated public point.
+    /// Constructs an `EcKey` from a public point and its retained group.
     ///
     /// This key contains only the public component.
     ///
@@ -648,17 +651,14 @@ impl EcKey<Public> {
     /// // create an EcKey from the binary form of a EcPoint
     /// let group = EcGroup::from_curve_name(Nid::SECP256K1).unwrap();
     /// let point = EcPoint::from_bytes(&group, &public_key).unwrap();
-    /// let key = EcKey::from_public_key(&group, &point);
+    /// let key = EcKey::from_public_key(&point);
     /// ```
     ///
     /// # Errors
     ///
-    /// The point is invalid, incompatible, at infinity, or native allocation fails.
-    pub fn from_public_key(
-        group: &EcGroupRef,
-        public_key: &EcPointRef,
-    ) -> Result<Self, ErrorStack> {
-        let key = EcKey::<Params>::from_group(group)?;
+    /// The point is invalid, at infinity, or native allocation fails.
+    pub fn from_public_key(public_key: &EcPointRef) -> Result<Self, ErrorStack> {
+        let key = EcKey::<Params>::from_group(public_key.group())?;
         // SAFETY: the new key is exclusively owned. Native duplicates the
         // borrowed point and verifies group compatibility and non-infinity.
         unsafe {
@@ -733,17 +733,16 @@ impl EcKey<Private> {
         Ok(unsafe { Self::from_ptr(key.into_ptr()) })
     }
 
-    /// Constructs an public/private key pair given a curve, a private key and a public key point.
+    /// Constructs a public/private key pair from a scalar and a public point.
     ///
     /// # Errors
     ///
-    /// The components are invalid, inconsistent, incompatible, or native allocation fails.
+    /// The components are invalid, inconsistent, or native allocation fails.
     pub fn from_private_components(
-        group: &EcGroupRef,
         private_number: &BigNumRef,
         public_key: &EcPointRef,
     ) -> Result<Self, ErrorStack> {
-        let key = EcKey::<Params>::from_group(group)?;
+        let key = EcKey::<Params>::from_group(public_key.group())?;
         // SAFETY: only this owner can mutate the fresh native key; both
         // component inputs remain borrowed while native copies them.
         unsafe {
@@ -848,7 +847,39 @@ mod test {
     #[test]
     fn point_new() {
         let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
-        EcPoint::new(&group).unwrap();
+        let point = EcPoint::new(&group).unwrap();
+        assert!(std::ptr::eq(point.group().as_ptr(), group.as_ptr()));
+        drop(group);
+        assert!(point.is_infinity());
+        assert!(point.is_on_curve());
+        assert!(ErrorStack::get().errors().is_empty());
+        assert!(EcKey::from_public_key(&point).is_err());
+    }
+
+    #[test]
+    fn mixed_groups_are_rejected() {
+        let p256 = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let p384 = EcGroup::from_curve_name(Nid::SECP384R1).unwrap();
+        let a = p256.generator().unwrap();
+        let b = p384.generator().unwrap();
+        let mut out = EcPoint::new(&p256).unwrap();
+        let mut ctx = BigNumContext::new().unwrap();
+        let one = BigNum::from_u32(1).unwrap();
+        assert!(a.try_eq(b).is_err());
+        assert!(out.add(a, b).is_err());
+        assert!(out.mul(b, &one, &mut ctx).is_err());
+        assert!(out.mul_full(&one, b, &one, &mut ctx).is_err());
+        assert!(ErrorStack::get().errors().is_empty());
+        out.add(a, a).unwrap();
+        let mut expected = EcPoint::new(&p256).unwrap();
+        let two = BigNum::from_u32(2).unwrap();
+        expected.mul_generator(&two, &mut ctx).unwrap();
+        assert!(out.try_eq(&expected).unwrap());
+        expected.invert().unwrap();
+        let mut infinity = EcPoint::new(&p256).unwrap();
+        infinity.add(&out, &expected).unwrap();
+        assert!(infinity.is_infinity());
+        assert!(infinity.is_on_curve());
     }
 
     #[test]
@@ -856,11 +887,9 @@ mod test {
         let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
         let key = EcKey::generate(&group).unwrap();
         let point = key.public_key();
-        let bytes = point
-            .to_bytes(&group, PointConversionForm::COMPRESSED)
-            .unwrap();
+        let bytes = point.to_bytes(PointConversionForm::COMPRESSED).unwrap();
         let point2 = EcPoint::from_bytes(&group, &bytes).unwrap();
-        assert!(point.eq(&group, &point2).unwrap());
+        assert!(point.try_eq(&point2).unwrap());
     }
 
     #[test]
@@ -868,8 +897,8 @@ mod test {
         let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
         let key = EcKey::generate(&group).unwrap();
         let point = key.public_key();
-        let owned = point.to_owned(&group).unwrap();
-        assert!(owned.eq(&group, point).unwrap());
+        let owned = point.to_owned().unwrap();
+        assert!(owned.try_eq(point).unwrap());
     }
 
     #[test]
@@ -879,9 +908,9 @@ mod test {
         let mut ctx = BigNumContext::new().unwrap();
         let mut public_key = EcPoint::new(&group).unwrap();
         public_key
-            .mul_generator(&group, key.private_key(), &mut ctx)
+            .mul_generator(key.private_key(), &mut ctx)
             .unwrap();
-        assert!(public_key.eq(&group, key.public_key()).unwrap());
+        assert!(public_key.try_eq(key.public_key()).unwrap());
     }
 
     #[test]
@@ -891,8 +920,8 @@ mod test {
         let one = BigNum::from_u32(1).unwrap();
         let mut ctx = BigNumContext::new().unwrap();
         let mut ecp = EcPoint::new(&group).unwrap();
-        ecp.mul_generator(&group, &one, &mut ctx).unwrap();
-        assert!(ecp.eq(&group, generator).unwrap());
+        ecp.mul_generator(&one, &mut ctx).unwrap();
+        assert!(ecp.try_eq(generator).unwrap());
     }
 
     #[test]
@@ -901,12 +930,12 @@ mod test {
         let key = EcKey::generate(&group).unwrap();
         let bytes = key
             .public_key()
-            .to_bytes(&group, PointConversionForm::COMPRESSED)
+            .to_bytes(PointConversionForm::COMPRESSED)
             .unwrap();
 
         drop(key);
         let public_key = EcPoint::from_bytes(&group, &bytes).unwrap();
-        let ec_key = EcKey::from_public_key(&group, &public_key).unwrap();
+        let ec_key = EcKey::from_public_key(&public_key).unwrap();
         assert!(ec_key.check_key().is_ok());
     }
 
@@ -915,8 +944,7 @@ mod test {
         let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
         let key = EcKey::generate(&group).unwrap();
 
-        let dup_key =
-            EcKey::from_private_components(&group, key.private_key(), key.public_key()).unwrap();
+        let dup_key = EcKey::from_private_components(key.private_key(), key.public_key()).unwrap();
         dup_key.check_key().unwrap();
 
         assert_eq!(key.private_key(), dup_key.private_key());
@@ -928,8 +956,8 @@ mod test {
         let one = BigNum::from_u32(1).unwrap();
         let two = BigNum::from_u32(2).unwrap();
         let generator = group.generator().unwrap();
-        assert!(EcKey::from_private_components(&group, &one, generator).is_ok());
-        assert!(EcKey::from_private_components(&group, &two, generator).is_err());
+        assert!(EcKey::from_private_components(&one, generator).is_ok());
+        assert!(EcKey::from_private_components(&two, generator).is_err());
         assert_eq!(group.order().unwrap().num_bits(), group.order_bits());
     }
 
@@ -965,7 +993,7 @@ mod test {
         let mut ybn2 = BigNum::new().unwrap();
         let ec_key_pk = ec_key.public_key();
         ec_key_pk
-            .affine_coordinates(&group, Some(&mut xbn2), Some(&mut ybn2))
+            .affine_coordinates(Some(&mut xbn2), Some(&mut ybn2))
             .unwrap();
         assert_eq!(xbn2, xbn);
         assert_eq!(ybn2, ybn);

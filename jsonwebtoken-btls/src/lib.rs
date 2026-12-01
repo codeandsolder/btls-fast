@@ -132,7 +132,7 @@ fn public_key(algorithm: Algorithm, key: &DecodingKey) -> Result<PKey<Public>> {
                 let group = EcGroup::from_curve_name(nid).map_err(|error| native_error(&error))?;
                 let point =
                     EcPoint::from_bytes(&group, bytes).map_err(|error| native_error(&error))?;
-                EcKey::from_public_key(&group, &point).map_err(|error| native_error(&error))?
+                EcKey::from_public_key(&point).map_err(|error| native_error(&error))?
             } else {
                 PKey::public_key_from_der(bytes)
                     .map_err(|error| native_error(&error))?
@@ -343,7 +343,7 @@ fn ec_components_private(
         .map_err(|error| native_error(&error))?;
     let point = ec
         .public_key()
-        .to_bytes(ec.group(), PointConversionForm::UNCOMPRESSED)
+        .to_bytes(PointConversionForm::UNCOMPRESSED)
         .map_err(|error| native_error(&error))?;
     if point.len() != 1 + 2 * width || point.first() != Some(&4) {
         return Err(new_error(ErrorKind::InvalidEcdsaKey));
