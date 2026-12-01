@@ -1,4 +1,5 @@
 use crate::ffi;
+use bitflags::Flags;
 use foreign_types::{ForeignType, ForeignTypeRef};
 use libc::{c_int, c_uint, c_ulong};
 use openssl_macros::corresponds;
