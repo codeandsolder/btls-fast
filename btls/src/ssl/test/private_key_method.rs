@@ -358,7 +358,7 @@ fn raw_public_key_uses_credential_specific_method() {
             Ok(sign_with_default_config(input, output))
         }))
         .unwrap();
-    let credential = credential.build();
+    let credential = credential.build().unwrap();
     // The context-wide handler has exactly the same Rust type but must not run.
     let mut builder = builder_with_private_key_method(
         Method::new().sign(|_, _, _, _| Err(PrivateKeyMethodError::FAILURE)),

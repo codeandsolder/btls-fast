@@ -39,7 +39,7 @@ fn create_server() -> (
         let mut cred = SslCredential::new_raw_public_key().unwrap();
         cred.set_private_key(&private_key).unwrap();
         cred.set_spki_bytes(Some(&spki)).unwrap();
-        acceptor.add_credential(&cred.build()).unwrap();
+        acceptor.add_credential(&cred.build().unwrap()).unwrap();
 
         let acceptor = acceptor.build();
 
