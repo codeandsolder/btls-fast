@@ -1659,7 +1659,7 @@ impl SslContextBuilder {
         self.ctx.ciphers()
     }
 
-    /// Sets the options used by the context, returning the old set.
+    /// Sets the options used by the context, returning the resulting set.
     ///
     /// # Note
     ///
@@ -1682,7 +1682,7 @@ impl SslContextBuilder {
         SslOptions::from_bits_retain(bits)
     }
 
-    /// Clears the options used by the context, returning the old set.
+    /// Clears the options used by the context, returning the resulting set.
     #[corresponds(SSL_CTX_clear_options)]
     pub fn clear_options(&mut self, option: SslOptions) -> SslOptions {
         // SAFETY: The live context is borrowed mutably and the native function
@@ -1742,23 +1742,24 @@ impl SslContextBuilder {
         }
     }
 
-    /// Sets the protocols to sent to the server for Application Layer Protocol Negotiation (ALPN).
+    /// Sets the protocols offered for Application Layer Protocol Negotiation (ALPN).
     ///
     /// The input must be in ALPN "wire format". It consists of a sequence of supported protocol
     /// names prefixed by their byte length. For example, the protocol list consisting of `spdy/1`
     /// and `http/1.1` is encoded as `b"\x06spdy/1\x08http/1.1"`. The protocols are ordered by
-    /// preference.
+    /// preference. An empty list disables ALPN.
+    ///
+    /// # Errors
+    /// Malformed or oversized protocol lists, or native allocation failure.
+    /// On failure, the previous configuration is preserved.
     #[corresponds(SSL_CTX_set_alpn_protos)]
     pub fn set_alpn_protos(&mut self, protocols: &[u8]) -> Result<(), ErrorStack> {
-        // SAFETY: The ALPN wire-format bytes are borrowed for the duration of the
-        // native call. Its length is checked before narrowing to a native integer.
+        // SAFETY: the live context and readable protocol bytes stay borrowed
+        // for the native setter, which validates and copies the full slice.
         unsafe {
-            let r = ffi::SSL_CTX_set_alpn_protos(
-                self.as_ptr(),
-                protocols.as_ptr(),
-                try_int(protocols.len())?,
-            );
-            // fun fact, SSL_CTX_set_alpn_protos has a reversed return code D:
+            let r =
+                ffi::SSL_CTX_set_alpn_protos(self.as_ptr(), protocols.as_ptr(), protocols.len());
+            // Native ALPN setters use zero for success.
             if r == 0 {
                 Ok(())
             } else {
@@ -2439,8 +2440,10 @@ impl SslContextBuilder {
 
     /// Configures client connections to send the TLS 1.3 `trust_anchors` extension.
     ///
-    /// `ids` is a sequence of non-empty, one-byte length-prefixed trust anchor IDs, without the
-    /// extension's outer 16-bit length. See the [TLS Trust Anchor Identifiers draft].
+    /// `ids` is a sequence of one-byte length-prefixed DER relative OID contents
+    /// (1–32 bytes per ID), without the extension's outer 16-bit length.
+    /// The encoded list must be at most 65,533 bytes.
+    /// See the [TLS Trust Anchor Identifiers draft].
     ///
     /// The extension is omitted by default, while an empty slice still sends it. This setting
     /// guides server certificate selection and does not change certificate verification.
@@ -2448,19 +2451,19 @@ impl SslContextBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if `ids` is not a correctly encoded list or BoringSSL cannot copy it.
+    /// Invalid or oversized list, or native allocation failure.
+    /// On failure, the previous configuration is preserved.
     ///
     /// [TLS Trust Anchor Identifiers draft]: https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/
     #[corresponds(SSL_CTX_set1_requested_trust_anchors)]
     pub fn set_requested_trust_anchors(&mut self, ids: &[u8]) -> Result<(), ErrorStack> {
         // SAFETY: `self` is valid and BoringSSL validates and copies `ids` before returning.
         unsafe {
-            cvt_0i(ffi::SSL_CTX_set1_requested_trust_anchors(
+            cvt(ffi::SSL_CTX_set1_requested_trust_anchors(
                 self.as_ptr(),
                 ids.as_ptr(),
                 ids.len(),
             ))
-            .map(|_| ())
         }
     }
 
@@ -2469,16 +2472,19 @@ impl SslContextBuilder {
     ///
     /// `ids` is a non-empty sequence of non-empty, one-byte length-prefixed trust anchor IDs, in
     /// decreasing preference. See [`set_requested_trust_anchors`](Self::set_requested_trust_anchors).
+    ///
+    /// # Errors
+    /// Empty, malformed or oversized list, or native allocation failure.
+    /// On failure, the previous configuration is preserved.
     #[corresponds(SSL_CTX_set1_available_trust_anchors)]
     pub fn set_available_trust_anchors(&mut self, ids: &[u8]) -> Result<(), ErrorStack> {
         // SAFETY: `self` is valid and BoringSSL validates and copies `ids` before returning.
         unsafe {
-            cvt_0i(ffi::SSL_CTX_set1_available_trust_anchors(
+            cvt(ffi::SSL_CTX_set1_available_trust_anchors(
                 self.as_ptr(),
                 ids.as_ptr(),
                 ids.len(),
             ))
-            .map(|_| ())
         }
     }
 
@@ -3602,7 +3608,7 @@ impl SslRef {
         unsafe { ffi::SSL_get_rbio(self.as_ptr()) }
     }
 
-    /// Sets the options used by the ongoing session, returning the old set.
+    /// Sets the options used by the ongoing session, returning the resulting set.
     ///
     /// # Note
     ///
@@ -3616,7 +3622,7 @@ impl SslRef {
         SslOptions::from_bits_retain(bits)
     }
 
-    /// Clears the options used by the ongoing session, returning the old set.
+    /// Clears the options used by the ongoing session, returning the resulting set.
     #[corresponds(SSL_clear_options)]
     pub fn clear_options(&mut self, option: SslOptions) -> SslOptions {
         // SAFETY: The live SSL connection is uniquely borrowed while the
@@ -3963,20 +3969,18 @@ impl SslRef {
         Ok(())
     }
 
-    /// Like [`SslContextBuilder::set_alpn_protos`].
+    /// Like [`SslContextBuilder::set_alpn_protos`] for this connection.
     ///
-    /// [`SslContextBuilder::set_alpn_protos`]: struct.SslContextBuilder.html#method.set_alpn_protos
+    /// # Errors
+    /// Invalid protocol lists, native allocation failure, or discarded
+    /// handshake configuration. The previous list is preserved on failure.
     #[corresponds(SSL_set_alpn_protos)]
     pub fn set_alpn_protos(&mut self, protocols: &[u8]) -> Result<(), ErrorStack> {
-        // SAFETY: The native setter borrows the wire-format ALPN bytes
-        // only for this synchronous call; the length is checked before conversion.
+        // SAFETY: the live connection and readable protocol bytes stay borrowed
+        // for the native setter, which validates and copies the full slice.
         unsafe {
-            let r = ffi::SSL_set_alpn_protos(
-                self.as_ptr(),
-                protocols.as_ptr(),
-                try_int(protocols.len())?,
-            );
-            // fun fact, SSL_set_alpn_protos has a reversed return code D:
+            let r = ffi::SSL_set_alpn_protos(self.as_ptr(), protocols.as_ptr(), protocols.len());
+            // Native ALPN setters use zero for success.
             if r == 0 {
                 Ok(())
             } else {
@@ -4109,6 +4113,10 @@ impl SslRef {
     /// Sets the host name to be sent to the server for Server Name Indication (SNI).
     ///
     /// It has no effect for a server-side connection.
+    ///
+    /// # Errors
+    /// The hostname is empty, oversized, contains NUL, or allocation fails.
+    /// A failed replacement preserves the previous hostname.
     #[corresponds(SSL_set_tlsext_host_name)]
     pub fn set_hostname(&mut self, hostname: &str) -> Result<(), ErrorStack> {
         let cstr = CString::new(hostname).map_err(ErrorStack::internal_error)?;
@@ -5239,35 +5247,43 @@ impl SslRef {
 
     /// Overrides [`SslContextBuilder::set_requested_trust_anchors`] for this connection.
     /// Call this method before the handshake starts.
+    ///
+    /// # Errors
+    /// Invalid or oversized list, discarded handshake configuration,
+    /// or allocation failure. The previous configuration is preserved.
     #[corresponds(SSL_set1_requested_trust_anchors)]
     pub fn set_requested_trust_anchors(&mut self, ids: &[u8]) -> Result<(), ErrorStack> {
         // SAFETY: `self` is valid and BoringSSL validates and copies `ids` before returning.
         unsafe {
-            cvt_0i(ffi::SSL_set1_requested_trust_anchors(
+            cvt(ffi::SSL_set1_requested_trust_anchors(
                 self.as_ptr(),
                 ids.as_ptr(),
                 ids.len(),
             ))
-            .map(|_| ())
         }
     }
 
     /// Overrides [`SslContextBuilder::set_available_trust_anchors`] for this connection.
+    ///
+    /// # Errors
+    /// Empty, malformed or oversized list, discarded handshake configuration,
+    /// or allocation failure. The previous configuration is preserved.
     #[corresponds(SSL_set1_available_trust_anchors)]
     pub fn set_available_trust_anchors(&mut self, ids: &[u8]) -> Result<(), ErrorStack> {
         // SAFETY: `self` is valid and BoringSSL validates and copies `ids` before returning.
         unsafe {
-            cvt_0i(ffi::SSL_set1_available_trust_anchors(
+            cvt(ffi::SSL_set1_available_trust_anchors(
                 self.as_ptr(),
                 ids.as_ptr(),
                 ids.len(),
             ))
-            .map(|_| ())
         }
     }
 
     /// Returns whether the server reported that its certificate chain matched one of the trust
     /// anchors this client requested, so verification may treat the chain as a built path.
+    /// This is a peer assertion, not evidence that the chain is trusted.
+    /// The application must still validate the path and peer identity.
     ///
     /// Only known during the handshake, such as in a certificate verification callback.
     #[corresponds(SSL_peer_matched_trust_anchor)]
@@ -5306,6 +5322,10 @@ impl SslRef {
     /// `proto` must also be configured for ALPN. A server may instead call this from its ALPN
     /// select callback, for the selected protocol only. The peer's value is available with
     /// [`Self::peer_application_settings`].
+    ///
+    /// # Errors
+    /// Empty, oversized or duplicate protocol names, oversized settings or
+    /// protocol lists, discarded handshake configuration, or allocation failure.
     #[corresponds(SSL_add_application_settings)]
     pub fn add_application_settings(
         &mut self,

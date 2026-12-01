@@ -526,6 +526,32 @@ fn test_alpn_server_select_none() {
 }
 
 #[test]
+fn tls_configuration_rejects_invalid_wire_lengths() {
+    let mut context = SslContext::builder(SslMethod::tls()).unwrap();
+    let mut oversized = vec![b'x'; 65_536];
+    for entry in oversized.chunks_exact_mut(256) {
+        entry[0] = 255;
+    }
+    context.set_alpn_protos(b"\x02h2").unwrap();
+    assert!(context.set_alpn_protos(&oversized).is_err());
+    let mut ssl = Ssl::new(&context.build()).unwrap();
+    assert!(ssl.set_alpn_protos(&oversized).is_err());
+    ssl.set_hostname("example.com").unwrap();
+    assert!(ssl.set_hostname("").is_err());
+    assert_eq!(ssl.servername(NameType::HOST_NAME), Some("example.com"));
+
+    assert!(ssl.add_application_settings(b"", None).is_err());
+    assert!(ssl.add_application_settings(&[b'x'; 256], None).is_err());
+    assert!(
+        ssl.add_application_settings(b"h2", Some(&oversized))
+            .is_err()
+    );
+    ssl.add_application_settings(b"h2", None).unwrap();
+    assert!(ssl.add_application_settings(b"h2", Some(b"new")).is_err());
+    ssl.add_application_settings(b"http/1.1", None).unwrap();
+}
+
+#[test]
 fn application_settings() {
     const SETTINGS: &[u8] = b"\x00\x03\x00\x00\x00\x64";
 
