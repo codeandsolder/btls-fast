@@ -1,0 +1,142 @@
+diff --git a/crypto/evp/evp_asn1.cc b/crypto/evp/evp_asn1.cc
+--- a/crypto/evp/evp_asn1.cc
++++ b/crypto/evp/evp_asn1.cc
+@@ -239,57 +239,46 @@
+ }
+ 
+-// num_elements parses one SEQUENCE from `in` and returns the number of elements
+-// in it. On parse error, it returns zero.
+-static size_t num_elements(const uint8_t *in, size_t in_len) {
+-  CBS cbs, sequence;
+-  CBS_init(&cbs, in, (size_t)in_len);
+-
+-  if (!CBS_get_asn1(&cbs, &sequence, CBS_ASN1_SEQUENCE)) {
+-    return 0;
+-  }
+-
+-  size_t count = 0;
+-  while (CBS_len(&sequence) > 0) {
+-    if (!CBS_get_any_asn1_element(&sequence, nullptr, nullptr, nullptr)) {
+-      return 0;
+-    }
+-
+-    count++;
+-  }
+-
+-  return count;
+-}
+-
+ EVP_PKEY *d2i_AutoPrivateKey(EVP_PKEY **out, const uint8_t **inp, long len) {
+-  if (len < 0) {
+-    OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
+-    return nullptr;
+-  }
+-
+-  // Parse the input as a PKCS#8 PrivateKeyInfo.
+-  CBS cbs;
+-  CBS_init(&cbs, *inp, (size_t)len);
+-  EVP_PKEY *ret = EVP_parse_private_key(&cbs);
+-  if (ret != nullptr) {
+-    if (out != nullptr) {
+-      EVP_PKEY_free(*out);
+-      *out = ret;
+-    }
+-    *inp = CBS_data(&cbs);
+-    return ret;
+-  }
+-  ERR_clear_error();
+-
+-  // Count the elements to determine the legacy key format.
+-  switch (num_elements(*inp, (size_t)len)) {
+-    case 4:
+-      return d2i_PrivateKey(EVP_PKEY_EC, out, inp, len);
+-
+-    case 6:
+-      return d2i_PrivateKey(EVP_PKEY_DSA, out, inp, len);
+-
+-    default:
+-      return d2i_PrivateKey(EVP_PKEY_RSA, out, inp, len);
+-  }
++  return D2IFromCBS(out, inp, len, [](CBS *cbs) -> UniquePtr<EVP_PKEY> {
++    // All supported private-key formats start with a SEQUENCE and INTEGER
++    // version. Distinguish their schemas before invoking a decoder. In
++    // particular, SEC 1 has optional fields, so counting its elements is not
++    // sufficient to identify it.
++    CBS copy = *cbs, sequence;
++    uint64_t version;
++    if (!CBS_get_asn1(&copy, &sequence, CBS_ASN1_SEQUENCE) ||
++        !CBS_get_asn1_uint64(&sequence, &version)) {
++      OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
++      return nullptr;
++    }
++    if (CBS_peek_asn1_tag(&sequence, CBS_ASN1_SEQUENCE)) {
++      return UniquePtr<EVP_PKEY>(EVP_parse_private_key(cbs));
++    }
++    if (CBS_peek_asn1_tag(&sequence, CBS_ASN1_OCTETSTRING)) {
++      return old_priv_decode(cbs, EVP_PKEY_EC);
++    }
++
++    // Traditional RSA and DSA both contain only INTEGER fields after the
++    // version: eight for two-prime RSA, five for DSA. The selected decoder
++    // still validates the version, each integer, and the complete structure.
++    size_t count = 0;
++    while (CBS_len(&sequence) != 0 && count < 8) {
++      if (!CBS_get_asn1(&sequence, nullptr, CBS_ASN1_INTEGER)) {
++        OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
++        return nullptr;
++      }
++      count++;
++    }
++    if (CBS_len(&sequence) == 0) {
++      if (count == 5) {
++        return old_priv_decode(cbs, EVP_PKEY_DSA);
++      }
++      if (count == 8) {
++        return old_priv_decode(cbs, EVP_PKEY_RSA);
++      }
++    }
++    OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
++    return nullptr;
++  });
+ }
+ 
+diff --git a/crypto/evp/evp_extra_test.cc b/crypto/evp/evp_extra_test.cc
+--- a/crypto/evp/evp_extra_test.cc
++++ b/crypto/evp/evp_extra_test.cc
+@@ -711,4 +711,36 @@
+ }
+ 
++TEST(EVPExtraTest, AutoPrivateKeySEC1WithoutPublicKey) {
++  const uint8_t *p = kExampleECKeyDER;
++  UniquePtr<EVP_PKEY> original(
++      d2i_AutoPrivateKey(nullptr, &p, sizeof(kExampleECKeyDER)));
++  ASSERT_TRUE(original);
++  ASSERT_EQ(p, kExampleECKeyDER + sizeof(kExampleECKeyDER));
++  ScopedCBB encoded;
++  ASSERT_TRUE(CBB_init(encoded.get(), 128));
++  ASSERT_TRUE(EC_KEY_marshal_private_key(
++      encoded.get(), EVP_PKEY_get0_EC_KEY(original.get()), EC_PKEY_NO_PUBKEY));
++  Span<const uint8_t> input(CBB_data(encoded.get()), CBB_len(encoded.get()));
++  TestValidPrivateKey(input, EVP_PKEY_EC);
++
++  // The omitted point is reconstructed, not treated as an invalid key.
++  p = input.data();
++  UniquePtr<EVP_PKEY> decoded(d2i_AutoPrivateKey(nullptr, &p, input.size()));
++  ASSERT_TRUE(decoded);
++  EXPECT_EQ(1, EVP_PKEY_eq(original.get(), decoded.get()));
++
++  // A streaming d2i decoder consumes exactly one object, even when the
++  // next key immediately follows it.
++  std::vector<uint8_t> stream(input.begin(), input.end());
++  stream.insert(stream.end(), input.begin(), input.end());
++  p = stream.data();
++  decoded.reset(d2i_AutoPrivateKey(nullptr, &p, stream.size()));
++  ASSERT_TRUE(decoded);
++  EXPECT_EQ(p, stream.data() + input.size());
++  decoded.reset(d2i_AutoPrivateKey(nullptr, &p, input.size()));
++  ASSERT_TRUE(decoded);
++  EXPECT_EQ(p, stream.data() + stream.size());
++}
++
+ static UniquePtr<EVP_PKEY> ParsePrivateKey(int type, Span<const uint8_t> in) {
+   const uint8_t *ptr = in.data();
