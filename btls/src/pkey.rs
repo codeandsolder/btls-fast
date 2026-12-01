@@ -34,8 +34,8 @@ use crate::ec::EcKey;
 use crate::error::ErrorStack;
 use crate::ffi;
 use crate::rsa::Rsa;
-use crate::util::SecretBytes;
-use crate::{cvt, cvt_0i, cvt_p};
+use crate::util::{SecretBytes, cleanse, cleanse_on_error};
+use crate::{cvt, cvt_p};
 
 /// A tag type indicating that a key only has parameters.
 pub struct Params {
@@ -239,36 +239,57 @@ impl<T> ToOwned for PKeyRef<T> {
     }
 }
 
-// The native public/private byte extraction APIs have the same length-query
-// and caller-buffer contract.
+// The native raw public/private key and seed representations share a fixed
+// length query and a synchronous caller-owned buffer contract.
 macro_rules! raw_key_accessors {
     ($length:ident, $extract:ident, $native:ident) => {
         /// Queries the raw key representation's required byte count.
         ///
         /// # Errors
-        ///
-        /// The key type does not support raw extraction.
+        /// The representation is unsupported or the native length is invalid.
         #[corresponds($native)]
         pub fn $length(&self) -> Result<usize, ErrorStack> {
             let mut size = 0;
-            // SAFETY: This is a live key. Null output requests a length query.
-            unsafe { cvt_0i(ffi::$native(self.as_ptr(), ptr::null_mut(), &raw mut size))? };
+            // SAFETY: this is a live key. Null output requests a length query.
+            unsafe { cvt(ffi::$native(self.as_ptr(), ptr::null_mut(), &raw mut size))? };
+            if size == 0 || size > isize::MAX.unsigned_abs() {
+                return Err(ErrorStack::internal_error_str("invalid native key length"));
+            }
             Ok(size)
         }
 
-        /// Writes the raw key into the supplied buffer and returns its used prefix.
+        /// Writes exactly the raw key representation into the output prefix.
+        ///
+        /// The suffix is untouched. Unsupported representations and short
+        /// buffers are rejected before writing; failed native extraction
+        /// cleanses the requested prefix.
         ///
         /// # Errors
-        ///
-        /// The key type does not support raw extraction or the output is too small.
+        /// Unsupported representation, short buffer, or native extraction failure.
         #[corresponds($native)]
         pub fn $extract<'a>(&self, out: &'a mut [u8]) -> Result<&'a [u8], ErrorStack> {
-            let mut size = out.len();
-            // SAFETY: The live key is shared-borrowed. The output is exclusive,
-            // and its capacity is passed to the native function.
-            unsafe { cvt_0i(ffi::$native(self.as_ptr(), out.as_mut_ptr(), &raw mut size))? };
-            out.get(..size)
-                .ok_or_else(|| ErrorStack::internal_error_str("invalid native key length"))
+            let width = self.$length()?;
+            let output = out
+                .get_mut(..width)
+                .ok_or_else(|| ErrorStack::internal_error_str("raw key output buffer too small"))?;
+            let mut size = width;
+            // SAFETY: the live key is immutably borrowed, and the exclusive
+            // output prefix has the exact queried native representation width.
+            let result = unsafe {
+                cvt(ffi::$native(
+                    self.as_ptr(),
+                    output.as_mut_ptr(),
+                    &raw mut size,
+                ))
+            };
+            cleanse_on_error(result, output)?;
+            if size != width {
+                cleanse(output);
+                return Err(ErrorStack::internal_error_str(
+                    "inconsistent native key length",
+                ));
+            }
+            Ok(output)
         }
     };
 }
@@ -1050,6 +1071,31 @@ mod tests {
         pkey.ec_key().unwrap();
         assert_eq!(pkey.id(), Id::EC);
         assert!(pkey.rsa().is_err());
+    }
+
+    #[test]
+    fn raw_key_output_prefix_and_preflight() {
+        let key = PKey::generate(KeyAlgorithm::Ed25519).unwrap();
+        let mut private = SecretBytes::zeroed(40).unwrap();
+        private.fill(0xa5);
+        assert_eq!(key.raw_private_key(&mut private).unwrap().len(), 32);
+        assert_eq!(&private[32..], &[0xa5; 8]);
+        let mut short = [0xa5; 31];
+        assert!(key.raw_private_key(&mut short).is_err());
+        assert_eq!(short, [0xa5; 31]);
+
+        let mut public = [0xa5; 40];
+        assert_eq!(key.raw_public_key(&mut public).unwrap().len(), 32);
+        assert_eq!(&public[32..], &[0xa5; 8]);
+        assert!(key.raw_public_key(&mut short).is_err());
+        assert_eq!(short, [0xa5; 31]);
+
+        let rsa = PKey::generate(KeyAlgorithm::Rsa).unwrap();
+        let mut unsupported = [0xa5; 40];
+        assert!(rsa.raw_private_key(&mut unsupported).is_err());
+        assert_eq!(unsupported, [0xa5; 40]);
+        assert!(rsa.private_seed(&mut unsupported).is_err());
+        assert_eq!(unsupported, [0xa5; 40]);
     }
 
     #[test]

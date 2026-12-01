@@ -1561,6 +1561,18 @@ fn certificate_configuration_shedding_is_reported() {
 }
 
 #[test]
+fn keying_export_before_handshake_cleanses_output() {
+    let context = SslContext::builder(SslMethod::tls()).unwrap().build();
+    let ssl = Ssl::new(&context).unwrap();
+    let mut output = [0xa5; 32];
+    assert!(
+        ssl.export_keying_material(&mut output, "EXPERIMENTAL test", None)
+            .is_err()
+    );
+    assert_eq!(output, [0; 32]);
+}
+
+#[test]
 fn keying_export() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
