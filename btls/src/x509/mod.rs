@@ -678,7 +678,13 @@ impl X509Ref {
         }
         // SAFETY: the successful GENERAL_NAMES decoder transfers the stack
         // and all its elements to this owner.
-        Ok(Some(unsafe { Stack::from_ptr(ptr.cast()) }))
+        let names = unsafe { Stack::<GeneralName>::from_ptr(ptr.cast()) };
+        // SAFETY: the live owned stack is a decoded GENERAL_NAMES value.
+        let valid = unsafe { ffi::X509_check_alt_name_encoding(names.as_ptr()) };
+        if valid != 1 {
+            return Err(native_error_or("invalid alternative name encoding"));
+        }
+        Ok(Some(names))
     }
 
     /// Returns the optional local certificate alias (PKCS #12 friendly name).

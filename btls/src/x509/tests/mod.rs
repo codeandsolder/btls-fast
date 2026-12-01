@@ -247,7 +247,8 @@ fn identity_matching_rejects_malformed_san_even_with_a_valid_sibling() {
     assert!(cert.check_host("example.com").is_err());
     assert!(cert.check_host("test.example.com").is_err());
     assert!(cert.check_ip([1, 2, 3, 4].into()).is_err());
-    assert!(cert.subject_key_id().is_err());
+    // Identity validation is independent of cached key identifiers.
+    assert!(cert.subject_key_id().unwrap().is_none());
 
     let valid = SubjectAlternativeName::new()
         .dns("example.com")
