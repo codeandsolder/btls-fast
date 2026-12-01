@@ -50,7 +50,7 @@ diff --git a/ssl/ssl_credential.cc b/ssl/ssl_credential.cc
 +  // are non-failing moves or scalar assignments. Unspecified properties
 +  // retain their previous values and group patterns are appended.
 +  if (!group_patterns.empty() &&
-+      !cred_impl->trust_anchor_group_patterns.AppendMove(group_patterns)) {
++      !cred_impl->trust_anchor_group_patterns.AppendMove(MakeSpan(group_patterns))) {
 +    return 0;
 +  }
 +  if (anchor_id.has_value()) {
