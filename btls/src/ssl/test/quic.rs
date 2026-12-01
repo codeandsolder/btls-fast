@@ -1,3 +1,4 @@
+use foreign_types::ForeignType;
 use std::mem;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -158,7 +159,7 @@ fn server(ctx: &SslContext, early_data_context: &[u8]) -> Ssl {
 /// and hands what it wrote to `peer`.
 fn step(ssl: &mut Ssl, peer: &mut Ssl) -> Result<(), ErrorCode> {
     let result = loop {
-        let level = ssl.quic_read_level();
+        let level = ssl.quic_read_level().unwrap();
         let (ready, waiting): (Vec<_>, _) = mem::take(&mut recorded(ssl).inbox)
             .into_iter()
             .partition(|&(l, _)| l == level);
@@ -250,7 +251,11 @@ fn quic_handshake_and_early_data() {
     let mut s = server(&server_ctx, b"context");
     assert!(c.reset_early_data_reject().is_err());
     assert!(s.reset_early_data_reject().is_err());
-    assert!(c.quic_max_handshake_flight_len(QuicEncryptionLevel::HANDSHAKE) > 0);
+    assert!(
+        c.quic_max_handshake_flight_len(QuicEncryptionLevel::HANDSHAKE)
+            .unwrap()
+            > 0
+    );
     handshake(&mut c, &mut s);
     for level in [
         QuicEncryptionLevel::HANDSHAKE,
@@ -262,8 +267,14 @@ fn quic_handshake_and_early_data() {
         assert_eq!(secret(&mut c, true, level), secret(&mut s, false, level));
     }
     for ssl in [&c, &s] {
-        assert_eq!(ssl.quic_read_level(), QuicEncryptionLevel::APPLICATION);
-        assert_eq!(ssl.quic_write_level(), QuicEncryptionLevel::APPLICATION);
+        assert_eq!(
+            ssl.quic_read_level().unwrap(),
+            QuicEncryptionLevel::APPLICATION
+        );
+        assert_eq!(
+            ssl.quic_write_level().unwrap(),
+            QuicEncryptionLevel::APPLICATION
+        );
     }
     assert_eq!(c.peer_quic_transport_params(), Some(&b"server params"[..]));
     assert_eq!(s.peer_quic_transport_params(), Some(&b"client params"[..]));
@@ -379,6 +390,92 @@ fn failing_handshake() {
 }
 
 #[test]
+fn record_stream_constructors_reject_quic() {
+    use crate::ssl::{BioReadBuf, ReadUninit, SslStream};
+    use std::io::{self, Read, Write};
+
+    struct Transport;
+    impl Read for Transport {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+    impl Write for Transport {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl ReadUninit for Transport {
+        fn read_uninit(&mut self, _: &mut BioReadBuf<'_>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let context = server_context();
+    assert!(SslStream::new(Ssl::new(&context).unwrap(), Transport).is_err());
+    assert!(SslStream::new_uninit(Ssl::new(&context).unwrap(), Transport).is_err());
+
+    let context = SslContext::builder(SslMethod::tls()).unwrap().build();
+    assert!(SslStream::new(Ssl::new(&context).unwrap(), Transport).is_ok());
+    assert!(SslStream::new_uninit(Ssl::new(&context).unwrap(), Transport).is_ok());
+}
+
+#[test]
+fn quic_operations_reject_record_connections() {
+    let ctx = SslContextBuilder::new(SslMethod::tls()).unwrap().build();
+    let mut ssl = Ssl::new(&ctx).unwrap();
+    assert!(!ssl.is_quic());
+    assert!(ssl.quic_read_level().is_err());
+    assert!(ssl.quic_write_level().is_err());
+    for level in LEVELS {
+        assert!(ssl.quic_max_handshake_flight_len(level).is_err());
+    }
+    assert!(ssl.set_quic_transport_params(b"params").is_err());
+    assert!(ssl.set_quic_early_data_context(b"context").is_err());
+    assert!(ssl.set_quic_use_legacy_codepoint(true).is_err());
+}
+
+#[test]
+fn quic_queries_after_server_configuration_shedding() {
+    let client_ctx = client_context(Arc::default());
+    let server_ctx = server_context();
+    let mut c = client(&client_ctx, None);
+    let mut s = server(&server_ctx, b"context");
+    assert!(s.is_quic());
+    assert!(
+        s.quic_max_handshake_flight_len(QuicEncryptionLevel::HANDSHAKE)
+            .is_ok()
+    );
+    // SAFETY: enable configuration shedding on the owned native server before the handshake.
+    unsafe { ffi::SSL_set_shed_handshake_config(s.as_ptr(), 1) };
+    handshake(&mut c, &mut s);
+    assert!(!s.has_handshake_config());
+    assert!(
+        s.quic_max_handshake_flight_len(QuicEncryptionLevel::HANDSHAKE)
+            .is_err()
+    );
+    assert!(
+        s.quic_max_handshake_flight_len(QuicEncryptionLevel::APPLICATION)
+            .is_ok()
+    );
+    assert_eq!(
+        s.quic_read_level().unwrap(),
+        QuicEncryptionLevel::APPLICATION
+    );
+    assert_eq!(
+        s.quic_write_level().unwrap(),
+        QuicEncryptionLevel::APPLICATION
+    );
+    assert!(s.set_quic_transport_params(b"params").is_err());
+    assert!(s.set_quic_early_data_context(b"context").is_err());
+    assert!(s.set_quic_use_legacy_codepoint(true).is_err());
+}
+
+#[test]
 fn provide_quic_data_errors() {
     let client_ctx = client_context(Arc::default());
     let mut c = client(&client_ctx, None);
@@ -389,7 +486,9 @@ fn provide_quic_data_errors() {
     assert!(has_reason(&err, ffi::SSL_R_WRONG_ENCRYPTION_LEVEL_RECEIVED));
 
     // The buffered data may fill the flight, but not exceed it.
-    let len = c.quic_max_handshake_flight_len(QuicEncryptionLevel::INITIAL);
+    let len = c
+        .quic_max_handshake_flight_len(QuicEncryptionLevel::INITIAL)
+        .unwrap();
     c.provide_quic_data(QuicEncryptionLevel::INITIAL, &vec![0; len])
         .unwrap();
     let err = c
