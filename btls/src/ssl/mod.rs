@@ -1659,7 +1659,7 @@ impl SslContextBuilder {
         self.ctx.ciphers()
     }
 
-    /// Sets the options used by the context, returning the old set.
+    /// Sets the options used by the context, returning the resulting set.
     ///
     /// # Note
     ///
@@ -1682,7 +1682,7 @@ impl SslContextBuilder {
         SslOptions::from_bits_retain(bits)
     }
 
-    /// Clears the options used by the context, returning the old set.
+    /// Clears the options used by the context, returning the resulting set.
     #[corresponds(SSL_CTX_clear_options)]
     pub fn clear_options(&mut self, option: SslOptions) -> SslOptions {
         // SAFETY: The live context is borrowed mutably and the native function
@@ -2440,8 +2440,10 @@ impl SslContextBuilder {
 
     /// Configures client connections to send the TLS 1.3 `trust_anchors` extension.
     ///
-    /// `ids` is a sequence of non-empty, one-byte length-prefixed trust anchor IDs, without the
-    /// extension's outer 16-bit length. See the [TLS Trust Anchor Identifiers draft].
+    /// `ids` is a sequence of one-byte length-prefixed DER relative OID contents
+    /// (1–32 bytes per ID), without the extension's outer 16-bit length.
+    /// The encoded list must be at most 65,533 bytes.
+    /// See the [TLS Trust Anchor Identifiers draft].
     ///
     /// The extension is omitted by default, while an empty slice still sends it. This setting
     /// guides server certificate selection and does not change certificate verification.
@@ -2449,19 +2451,19 @@ impl SslContextBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if `ids` is not a correctly encoded list or BoringSSL cannot copy it.
+    /// Invalid or oversized list, or native allocation failure.
+    /// On failure, the previous configuration is preserved.
     ///
     /// [TLS Trust Anchor Identifiers draft]: https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/
     #[corresponds(SSL_CTX_set1_requested_trust_anchors)]
     pub fn set_requested_trust_anchors(&mut self, ids: &[u8]) -> Result<(), ErrorStack> {
         // SAFETY: `self` is valid and BoringSSL validates and copies `ids` before returning.
         unsafe {
-            cvt_0i(ffi::SSL_CTX_set1_requested_trust_anchors(
+            cvt(ffi::SSL_CTX_set1_requested_trust_anchors(
                 self.as_ptr(),
                 ids.as_ptr(),
                 ids.len(),
             ))
-            .map(|_| ())
         }
     }
 
@@ -2470,16 +2472,19 @@ impl SslContextBuilder {
     ///
     /// `ids` is a non-empty sequence of non-empty, one-byte length-prefixed trust anchor IDs, in
     /// decreasing preference. See [`set_requested_trust_anchors`](Self::set_requested_trust_anchors).
+    ///
+    /// # Errors
+    /// Empty, malformed or oversized list, or native allocation failure.
+    /// On failure, the previous configuration is preserved.
     #[corresponds(SSL_CTX_set1_available_trust_anchors)]
     pub fn set_available_trust_anchors(&mut self, ids: &[u8]) -> Result<(), ErrorStack> {
         // SAFETY: `self` is valid and BoringSSL validates and copies `ids` before returning.
         unsafe {
-            cvt_0i(ffi::SSL_CTX_set1_available_trust_anchors(
+            cvt(ffi::SSL_CTX_set1_available_trust_anchors(
                 self.as_ptr(),
                 ids.as_ptr(),
                 ids.len(),
             ))
-            .map(|_| ())
         }
     }
 
@@ -3603,7 +3608,7 @@ impl SslRef {
         unsafe { ffi::SSL_get_rbio(self.as_ptr()) }
     }
 
-    /// Sets the options used by the ongoing session, returning the old set.
+    /// Sets the options used by the ongoing session, returning the resulting set.
     ///
     /// # Note
     ///
@@ -3617,7 +3622,7 @@ impl SslRef {
         SslOptions::from_bits_retain(bits)
     }
 
-    /// Clears the options used by the ongoing session, returning the old set.
+    /// Clears the options used by the ongoing session, returning the resulting set.
     #[corresponds(SSL_clear_options)]
     pub fn clear_options(&mut self, option: SslOptions) -> SslOptions {
         // SAFETY: The live SSL connection is uniquely borrowed while the
@@ -5242,35 +5247,43 @@ impl SslRef {
 
     /// Overrides [`SslContextBuilder::set_requested_trust_anchors`] for this connection.
     /// Call this method before the handshake starts.
+    ///
+    /// # Errors
+    /// Invalid or oversized list, discarded handshake configuration,
+    /// or allocation failure. The previous configuration is preserved.
     #[corresponds(SSL_set1_requested_trust_anchors)]
     pub fn set_requested_trust_anchors(&mut self, ids: &[u8]) -> Result<(), ErrorStack> {
         // SAFETY: `self` is valid and BoringSSL validates and copies `ids` before returning.
         unsafe {
-            cvt_0i(ffi::SSL_set1_requested_trust_anchors(
+            cvt(ffi::SSL_set1_requested_trust_anchors(
                 self.as_ptr(),
                 ids.as_ptr(),
                 ids.len(),
             ))
-            .map(|_| ())
         }
     }
 
     /// Overrides [`SslContextBuilder::set_available_trust_anchors`] for this connection.
+    ///
+    /// # Errors
+    /// Empty, malformed or oversized list, discarded handshake configuration,
+    /// or allocation failure. The previous configuration is preserved.
     #[corresponds(SSL_set1_available_trust_anchors)]
     pub fn set_available_trust_anchors(&mut self, ids: &[u8]) -> Result<(), ErrorStack> {
         // SAFETY: `self` is valid and BoringSSL validates and copies `ids` before returning.
         unsafe {
-            cvt_0i(ffi::SSL_set1_available_trust_anchors(
+            cvt(ffi::SSL_set1_available_trust_anchors(
                 self.as_ptr(),
                 ids.as_ptr(),
                 ids.len(),
             ))
-            .map(|_| ())
         }
     }
 
     /// Returns whether the server reported that its certificate chain matched one of the trust
     /// anchors this client requested, so verification may treat the chain as a built path.
+    /// This is a peer assertion, not evidence that the chain is trusted.
+    /// The application must still validate the path and peer identity.
     ///
     /// Only known during the handshake, such as in a certificate verification callback.
     #[corresponds(SSL_peer_matched_trust_anchor)]

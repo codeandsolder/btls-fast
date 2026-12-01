@@ -48,3 +48,4 @@ always boringssl-encrypted-key-algorithms.patch
 always boringssl-pem-exact-blocks.patch
 always boringssl-x509-reference-policy.patch
 always boringssl-tls-config-framing.patch
+always boringssl-trust-anchor-framing.patch
