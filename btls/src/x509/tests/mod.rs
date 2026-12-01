@@ -50,10 +50,7 @@ fn cert_with_dns_name(dns_name: &str) -> X509 {
     builder
         .set_not_after(&Asn1Time::days_from_now(1).unwrap())
         .unwrap();
-    let subject_alternative_name = SubjectAlternativeName::new()
-        .dns(dns_name)
-        .build(&builder.x509v3_context(None, None))
-        .unwrap();
+    let subject_alternative_name = SubjectAlternativeName::new().dns(dns_name).build().unwrap();
     builder.append_extension(&subject_alternative_name).unwrap();
     builder
         .sign(Signer::new_oneshot(MessageDigest::sha256(), &key).unwrap())
@@ -178,10 +175,13 @@ fn test_subject_alt_name() {
     let subject_alt_names = cert.subject_alt_names().unwrap();
     assert_eq!(5, subject_alt_names.len());
     assert_eq!(Some("example.com"), subject_alt_names[0].dnsname());
-    assert_eq!(subject_alt_names[1].ipaddress(), Some(&[127, 0, 0, 1][..]));
     assert_eq!(
-        subject_alt_names[2].ipaddress(),
-        Some(&b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01"[..])
+        subject_alt_names[1].ip_address(),
+        Some([127, 0, 0, 1].into())
+    );
+    assert_eq!(
+        subject_alt_names[2].ip_address(),
+        Some(std::net::Ipv6Addr::LOCALHOST.into())
     );
     assert_eq!(Some("test@example.com"), subject_alt_names[3].email());
     assert_eq!(Some("http://www.example.com"), subject_alt_names[4].uri());
@@ -199,12 +199,12 @@ fn test_subject_alt_name_iter() {
         Some("example.com")
     );
     assert_eq!(
-        subject_alt_names_iter.next().unwrap().ipaddress(),
-        Some(&[127, 0, 0, 1][..])
+        subject_alt_names_iter.next().unwrap().ip_address(),
+        Some([127, 0, 0, 1].into())
     );
     assert_eq!(
-        subject_alt_names_iter.next().unwrap().ipaddress(),
-        Some(&b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01"[..])
+        subject_alt_names_iter.next().unwrap().ip_address(),
+        Some(std::net::Ipv6Addr::LOCALHOST.into())
     );
     assert_eq!(
         subject_alt_names_iter.next().unwrap().email(),
@@ -356,7 +356,7 @@ fn x509_builder() {
     builder.append_extension(&authority_key_identifier).unwrap();
     let subject_alternative_name = SubjectAlternativeName::new()
         .dns("example.com")
-        .build(&builder.x509v3_context(None, None))
+        .build()
         .unwrap();
     builder.append_extension(&subject_alternative_name).unwrap();
 
@@ -452,8 +452,6 @@ fn extension_configuration_uses_one_database_for_all_native_lookups() {
 
 #[test]
 fn x509_extension_to_der() {
-    let builder = X509::builder().unwrap();
-
     for (ext, expected) in [
         (
             BasicConstraints::new().critical().ca().build().unwrap(),
@@ -462,7 +460,7 @@ fn x509_extension_to_der() {
         (
             SubjectAlternativeName::new()
                 .dns("example.com,DNS:example2.com")
-                .build(&builder.x509v3_context(None, None))
+                .build()
                 .unwrap(),
             b"0'\x06\x03U\x1d\x11\x04 0\x1e\x82\x1cexample.com,DNS:example2.com",
         ),
@@ -470,7 +468,7 @@ fn x509_extension_to_der() {
             SubjectAlternativeName::new()
                 .rid("1.2.3.4")
                 .uri("https://example.com")
-                .build(&builder.x509v3_context(None, None))
+                .build()
                 .unwrap(),
             b"0#\x06\x03U\x1d\x11\x04\x1c0\x1a\x88\x03*\x03\x04\x86\x13https://example.com",
         ),
@@ -521,7 +519,7 @@ fn x509_req_builder() {
     extensions.push(key_usage).unwrap();
     let subject_alternative_name = SubjectAlternativeName::new()
         .dns("example.com")
-        .build(&builder.x509v3_context(None))
+        .build()
         .unwrap();
     extensions.push(subject_alternative_name).unwrap();
     builder.add_extensions(&extensions).unwrap();
