@@ -44,10 +44,10 @@ index 117cfa0bf..3b679b4b0 100644
 +
 +// Decode independently of the caller's existing object, committing only on
 +// success. The BIO may contain more PEM blocks after the selected block.
-+template <typename T>
++template <typename T, typename Decode>
 +T *PEM_read_bio_typed(BIO *bp, T **out, const char *name,
 +                     pem_password_cb *cb, void *u,
-+                     T *(*decode)(T **, const uint8_t **, long),
++                     Decode decode,
 +                     void (*free_object)(T *)) {
 +  uint8_t *data = nullptr;
 +  long len;
