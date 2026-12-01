@@ -2020,10 +2020,10 @@ impl GeneralNameRef {
             }
             Asn1StringRef::from_ptr(ptr).as_slice()
         };
-        if let Ok(octets) = <[u8; 4]>::try_from(bytes) {
-            Some(IpAddr::from(octets))
-        } else {
-            <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from)
+        match bytes.len() {
+            4 => <[u8; 4]>::try_from(bytes).ok().map(IpAddr::from),
+            16 => <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from),
+            _ => None,
         }
     }
 }
