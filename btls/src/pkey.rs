@@ -92,6 +92,7 @@ impl Id {
 }
 
 /// A complete native key algorithm, including curve or RSA-PSS restrictions.
+///
 /// Unlike [`Id`], this selects an exact parameterization for construction.
 /// Operations not implemented for an algorithm return a native error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -910,6 +911,24 @@ mod tests {
         })
         .unwrap();
         assert!(password_queried);
+    }
+
+    #[test]
+    fn public_pem_framing_preserves_existing_native_output() {
+        let bad = include_bytes!("../test/spki-trailing.pem");
+        let good = include_bytes!("../test/key.pem.pub");
+        assert!(PKey::public_key_from_pem(bad).is_err());
+        let original = PKey::public_key_from_pem(good).unwrap();
+        let bio = crate::bio::MemBioSlice::new(bad).unwrap();
+        let mut output = original.as_ptr();
+        // SAFETY: the BIO is live and the output slot points at a live owned
+        // key. An invalid PEM must leave the existing owner untouched.
+        let result = unsafe {
+            ffi::PEM_read_bio_PUBKEY(bio.as_ptr(), &raw mut output, None, ptr::null_mut())
+        };
+        assert!(result.is_null());
+        assert_eq!(output, original.as_ptr());
+        let _ = ErrorStack::get();
     }
 
     #[test]

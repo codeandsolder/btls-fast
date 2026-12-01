@@ -1,0 +1,88 @@
+diff --git a/crypto/pem/internal.h b/crypto/pem/internal.h
+--- a/crypto/pem/internal.h
++++ b/crypto/pem/internal.h
+@@ -17,6 +17,8 @@
+ 
+ #include <openssl/base.h>
+ #include <openssl/pem.h>
++#include <openssl/bio.h>
++#include <openssl/err.h>
+ 
+ #include "../mem_internal.h"
+ 
+@@ -27,15 +29,46 @@
+ // write. Now they are all implemented with either:
+ // IMPLEMENT_PEM_rw(...) or IMPLEMENT_PEM_rw_cb(...)
+ 
+-#define IMPLEMENT_PEM_read_fp(name, type, str, asn1)                         \
+-  static void *pem_read_##name##_d2i(void **x, const unsigned char **inp,    \
+-                                     long len) {                             \
+-    return d2i_##asn1((type **)x, inp, len);                                 \
+-  }                                                                          \
+-  OPENSSL_EXPORT type *PEM_read_##name(FILE *fp, type **x,                   \
+-                                       pem_password_cb *cb, void *u) {       \
+-    return (type *)PEM_ASN1_read(pem_read_##name##_d2i, str, fp, (void **)x, \
+-                                 cb, u);                                     \
++// Decode exactly one ASN.1 object from the selected PEM block. Decode
++// independently of the caller's existing object, committing only on success.
++template <typename T>
++T *PEM_read_bio_typed(BIO *bp, T **out, const char *name,
++                     pem_password_cb *cb, void *u,
++                     T *(*decode)(T **, const uint8_t **, long),
++                     void (*free_object)(T *)) {
++  uint8_t *data = nullptr;
++  long len;
++  if (!PEM_bytes_read_bio(&data, &len, nullptr, name, bp, cb, u)) {
++    return nullptr;
++  }
++  UniquePtr<uint8_t> owned_data(data);
++  if (len <= 0) {
++    OPENSSL_PUT_ERROR(PEM, ERR_R_ASN1_LIB);
++    return nullptr;
++  }
++  const uint8_t *p = data;
++  T *ret = decode(nullptr, &p, len);
++  if (ret == nullptr || p != data + len) {
++    free_object(ret);
++    OPENSSL_PUT_ERROR(PEM, ERR_R_ASN1_LIB);
++    return nullptr;
++  }
++  if (out != nullptr) {
++    free_object(*out);
++    *out = ret;
++  }
++  return ret;
++}
++
++#define IMPLEMENT_PEM_read_fp(name, type, str, asn1) \
++  OPENSSL_EXPORT type *PEM_read_##name(FILE *fp, type **x, \
++                                      pem_password_cb *cb, void *u) { \
++    bssl::UniquePtr<BIO> bio(BIO_new_fp(fp, BIO_NOCLOSE)); \
++    if (bio == nullptr) { \
++      OPENSSL_PUT_ERROR(PEM, ERR_R_BUF_LIB); \
++      return nullptr; \
++    } \
++    return PEM_read_bio_##name(bio.get(), x, cb, u); \
+   }
+ 
+ #define IMPLEMENT_PEM_write_fp(name, type, str, asn1)                        \
+@@ -58,15 +91,10 @@
+                           pass_len, cb, u);                                    \
+   }
+ 
+-#define IMPLEMENT_PEM_read_bio(name, type, str, asn1)                         \
+-  static void *pem_read_bio_##name##_d2i(void **x, const unsigned char **inp, \
+-                                         long len) {                          \
+-    return d2i_##asn1((type **)x, inp, len);                                  \
+-  }                                                                           \
+-  OPENSSL_EXPORT type *PEM_read_bio_##name(BIO *bp, type **x,                 \
+-                                           pem_password_cb *cb, void *u) {    \
+-    return (type *)PEM_ASN1_read_bio(pem_read_bio_##name##_d2i, str, bp,      \
+-                                     (void **)x, cb, u);                      \
++#define IMPLEMENT_PEM_read_bio(name, type, str, asn1) \
++  OPENSSL_EXPORT type *PEM_read_bio_##name(BIO *bp, type **x, \
++                                          pem_password_cb *cb, void *u) { \
++    return bssl::PEM_read_bio_typed(bp, x, str, cb, u, d2i_##asn1, type##_free); \
+   }
+ 
+ #define IMPLEMENT_PEM_write_bio(name, type, str, asn1)                         \

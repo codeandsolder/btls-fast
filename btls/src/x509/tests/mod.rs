@@ -68,6 +68,18 @@ fn cert_with_extensions(extensions: &[&X509ExtensionRef]) -> X509 {
 }
 
 #[test]
+fn pem_certificate_framing_rejects_trailing_der() {
+    let bad = include_bytes!("../../../test/cert-trailing.pem");
+    let good = include_bytes!("../../../test/cert.pem");
+    assert!(X509::from_pem(bad).is_err());
+    assert!(X509::stack_from_pem(bad).is_err());
+    let mixed = [good.as_slice(), bad.as_slice()].concat();
+    assert!(X509::stack_from_pem(&mixed).is_err());
+    let two = [good.as_slice(), good.as_slice()].concat();
+    assert_eq!(X509::stack_from_pem(&two).unwrap().len(), 2);
+}
+
+#[test]
 fn test_cert_loading() {
     let cert = include_bytes!("../../../test/cert.pem");
     let cert = X509::from_pem(cert).unwrap();
