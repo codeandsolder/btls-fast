@@ -65,7 +65,7 @@ pub fn cleanse(bytes: &mut [u8]) {
 }
 
 /// Clears potentially partially written output when a native operation fails.
-pub(crate) fn cleanse_on_error<T>(
+pub fn cleanse_on_error<T>(
     result: Result<T, ErrorStack>,
     output: &mut [u8],
 ) -> Result<T, ErrorStack> {
