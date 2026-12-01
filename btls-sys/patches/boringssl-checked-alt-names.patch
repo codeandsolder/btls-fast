@@ -1,0 +1,115 @@
+diff --git a/include/openssl/x509.h b/include/openssl/x509.h
+--- a/include/openssl/x509.h
++++ b/include/openssl/x509.h
+@@ -2092,6 +2092,11 @@
+ 
+ // GENERAL_NAMES_free releases memory associated with `gens`.
+ OPENSSL_EXPORT void GENERAL_NAMES_free(GENERAL_NAMES *gens);
++
++// X509_check_alt_name_encoding checks the wire encodings of a nonempty
++// certificate subject or issuer alternative name sequence. It returns one
++// on success or zero on error. This is not a name-constraint check.
++OPENSSL_EXPORT int X509_check_alt_name_encoding(const GENERAL_NAMES *names);
+ 
+ // d2i_GENERAL_NAMES parses up to `len` bytes from `*inp` as a DER-encoded
+ // SEQUENCE OF GeneralName, as described in `d2i_SAMPLE`.
+diff --git a/crypto/x509/v3_utl.cc b/crypto/x509/v3_utl.cc
+--- a/crypto/x509/v3_utl.cc
++++ b/crypto/x509/v3_utl.cc
+@@ -425,7 +425,7 @@
+     if (rv > 0 && peername) {
+       *peername = OPENSSL_strndup((char *)astr, astrlen);
+       if (*peername == nullptr) {
+-        return -1;
++        rv = -1;
+       }
+     }
+     OPENSSL_free(astr);
+@@ -460,6 +460,9 @@
+   UniquePtr<GENERAL_NAMES> gens(reinterpret_cast<GENERAL_NAMES *>(
+       X509_get_ext_d2i(x, NID_subject_alt_name, &critical, nullptr)));
+   if (gens) {
++    if (!X509_check_alt_name_encoding(gens.get())) {
++      return -1;
++    }
+     for (const GENERAL_NAME *gen : gens.get()) {
+       if (gen->type != check_type) {
+         continue;
+@@ -480,8 +483,11 @@
+     }
+     return rv;
+   } else if (critical != -1) {
+-    // Syntax error in the subjectAltName extension.
+-    return 0;
++    // A malformed or duplicate SAN is an error, not a name mismatch.
++    if (critical == -2) {
++      OPENSSL_PUT_ERROR(X509V3, X509V3_R_EXTENSION_EXISTS);
++    }
++    return -1;
+   }
+ 
+   // We're done if CN-ID is not pertinent
+@@ -1128,6 +1134,37 @@
+   return 1;
+ }
+ 
++// Certificate SAN and IAN entries have different encoding requirements from
++// general names used in other contexts, such as name constraints.
++int X509_check_alt_name_encoding(const GENERAL_NAMES *names) {
++  if (names == nullptr || sk_GENERAL_NAME_num(names) == 0) {
++    OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NAME);
++    return 0;
++  }
++  for (const GENERAL_NAME *name : names) {
++    if (name->type == GEN_IPADD) {
++      if (name->d.iPAddress->length != 4 && name->d.iPAddress->length != 16) {
++        OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NAME);
++        return 0;
++      }
++    } else if (name->type == GEN_DNS || name->type == GEN_EMAIL ||
++               name->type == GEN_URI) {
++      const ASN1_STRING *str = name->d.ia5;
++      if (str->length <= 0) {
++        OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NAME);
++        return 0;
++      }
++      for (int i = 0; i < str->length; i++) {
++        if (str->data[i] < 0x20 || str->data[i] > 0x7e) {
++          OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NAME);
++          return 0;
++        }
++      }
++    }
++  }
++  return 1;
++}
++
+ int X509_check_host(const X509 *x, const char *chk, size_t chklen,
+                     unsigned int flags, char **peername) {
+   if (chk == nullptr) {
+diff --git a/crypto/x509/x509_test.cc b/crypto/x509/x509_test.cc
+--- a/crypto/x509/x509_test.cc
++++ b/crypto/x509/x509_test.cc
+@@ -6445,8 +6445,9 @@
+ 
+     for (const auto &dns : t.invalid_dns_names) {
+       SCOPED_TRACE(dns);
+-      EXPECT_EQ(0, X509_check_host(cert.get(), dns.data(), dns.size(), t.flags,
+-                                   /*peername=*/nullptr));
++      EXPECT_EQ(t.cert_invalid_subject_alt_name ? -1 : 0,
++                X509_check_host(cert.get(), dns.data(), dns.size(), t.flags,
++                                /*peername=*/nullptr));
+       if (t.cert_invalid_subject_alt_name) {
+         EXPECT_TRUE(ErrorsAreAndClear({{ERR_LIB_ASN1, ASN1_R_DECODE_ERROR}}));
+       }
+@@ -6483,8 +6484,8 @@
+ 
+     for (const auto &email : t.invalid_emails) {
+       SCOPED_TRACE(email);
+-      EXPECT_EQ(
+-          0, X509_check_email(cert.get(), email.data(), email.size(), t.flags));
++      EXPECT_EQ(t.cert_invalid_subject_alt_name ? -1 : 0,
++                X509_check_email(cert.get(), email.data(), email.size(), t.flags));
+       if (t.cert_invalid_subject_alt_name) {
+         EXPECT_TRUE(ErrorsAreAndClear({{ERR_LIB_ASN1, ASN1_R_DECODE_ERROR}}));
+       }

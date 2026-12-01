@@ -734,8 +734,8 @@ fn ech_connector_policy_uses_per_connection_host_length() {
     certificate.set_pubkey(&key).unwrap();
     let names = SubjectAlternativeName::new()
         .dns("foobar.com")
-        .ip("127.0.0.1")
-        .build(&certificate.x509v3_context(None, None))
+        .ip([127, 0, 0, 1].into())
+        .build()
         .unwrap();
     certificate.append_extension(&names).unwrap();
     let certificate = certificate

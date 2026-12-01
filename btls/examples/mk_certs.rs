@@ -131,7 +131,7 @@ fn mk_ca_signed_cert(
     let subject_alt_name = SubjectAlternativeName::new()
         .dns("*.example.com")
         .dns("hello.com")
-        .build(&cert_builder.x509v3_context(Some(ca_cert), None))?;
+        .build()?;
     cert_builder.append_extension(&subject_alt_name)?;
 
     let cert = cert_builder.sign(Signer::new_oneshot(MessageDigest::sha256(), ca_privkey)?)?;

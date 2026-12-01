@@ -1,0 +1,28 @@
+diff --git a/include/openssl/ec.h b/include/openssl/ec.h
+--- a/include/openssl/ec.h
++++ b/include/openssl/ec.h
+@@ -144,6 +144,10 @@
+ // EC_POINT_new returns a fresh `EC_POINT` object in the given group, or NULL
+ // on error.
+ OPENSSL_EXPORT EC_POINT *EC_POINT_new(const EC_GROUP *group);
++
++// EC_POINT_get0_group returns the group associated with a valid point. The
++// returned reference is borrowed and remains valid for the lifetime of point.
++OPENSSL_EXPORT const EC_GROUP *EC_POINT_get0_group(const EC_POINT *point);
+ 
+ // EC_POINT_free frees `point` and the data that it points to.
+ OPENSSL_EXPORT void EC_POINT_free(EC_POINT *point);
+diff --git a/crypto/fipsmodule/ec/ec.cc.inc b/crypto/fipsmodule/ec/ec.cc.inc
+--- a/crypto/fipsmodule/ec/ec.cc.inc
++++ b/crypto/fipsmodule/ec/ec.cc.inc
+@@ -421,6 +421,10 @@
+   ret->group = EC_GROUP_dup(group);
+   ec_GFp_simple_point_init(&ret->raw);
+   return ret;
++}
++
++const EC_GROUP *EC_POINT_get0_group(const EC_POINT *point) {
++  return point->group;
+ }
+ 
+ static void ec_point_free(EC_POINT *point, int free_group) {

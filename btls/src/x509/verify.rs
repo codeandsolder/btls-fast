@@ -1,4 +1,5 @@
 use crate::ffi;
+use bitflags::Flags;
 use foreign_types::{ForeignType, ForeignTypeRef};
 use libc::{c_int, c_uint, c_ulong};
 use openssl_macros::corresponds;
@@ -6,6 +7,8 @@ use std::net::IpAddr;
 
 use crate::error::ErrorStack;
 use crate::{cvt, cvt_p};
+
+const EXPLICIT_TIME_FLAG: c_ulong = ffi::X509_V_FLAG_USE_CHECK_TIME as _;
 
 /// Extended key usage and key usage policy for X.509 path validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,20 +41,18 @@ bitflags! {
 }
 
 bitflags! {
-    /// Flags used to check an `X509` certificate.
+    /// Policy flags for X.509 certificate-chain verification.
     #[derive(Debug, PartialEq, Eq, Clone, Copy, PartialOrd, Ord, Hash)]
     #[repr(transparent)]
     #[doc(alias = "X509Flags")]
     pub struct X509VerifyFlags: c_ulong {
         const CB_ISSUER_CHECK = ffi::X509_V_FLAG_CB_ISSUER_CHECK as _;
-        const USE_CHECK_TIME = ffi::X509_V_FLAG_USE_CHECK_TIME as _;
         const CRL_CHECK = ffi::X509_V_FLAG_CRL_CHECK as _;
         const CRL_CHECK_ALL = ffi::X509_V_FLAG_CRL_CHECK_ALL as _;
         const IGNORE_CRITICAL = ffi::X509_V_FLAG_IGNORE_CRITICAL as _;
         const EXPLICIT_POLICY = ffi::X509_V_FLAG_EXPLICIT_POLICY as _;
         const INHIBIT_ANY = ffi::X509_V_FLAG_INHIBIT_ANY as _;
         const INHIBIT_MAP = ffi::X509_V_FLAG_INHIBIT_MAP as _;
-        const CHECK_SS_SIGNATURE = ffi::X509_V_FLAG_CHECK_SS_SIGNATURE as _;
         const PARTIAL_CHAIN = ffi::X509_V_FLAG_PARTIAL_CHAIN as _;
         /// Disables validity-period checks. Use only with an explicit alternative time policy.
         const NO_CHECK_TIME = ffi::X509_V_FLAG_NO_CHECK_TIME as _;
@@ -91,9 +92,10 @@ impl X509VerifyParamRef {
     ///
     /// # Errors
     ///
-    /// Returns an error if the native parameter object rejects the flags.
+    /// Unknown or unsupported flags, or a native parameter update failure.
     #[corresponds(X509_VERIFY_PARAM_set_flags)]
     pub fn set_flags(&mut self, flags: X509VerifyFlags) -> Result<(), ErrorStack> {
+        validate_flags(flags)?;
         // SAFETY: the native verification parameters are uniquely borrowed.
         unsafe {
             cvt(ffi::X509_VERIFY_PARAM_set_flags(
@@ -107,9 +109,10 @@ impl X509VerifyParamRef {
     ///
     /// # Errors
     ///
-    /// Returns an error if the native parameter object rejects the update.
+    /// Unknown or unsupported flags, or a native parameter update failure.
     #[corresponds(X509_VERIFY_PARAM_clear_flags)]
     pub fn clear_flags(&mut self, flags: X509VerifyFlags) -> Result<(), ErrorStack> {
+        validate_flags(flags)?;
         // SAFETY: the native verification parameters are uniquely borrowed.
         unsafe {
             cvt(ffi::X509_VERIFY_PARAM_clear_flags(
@@ -144,13 +147,14 @@ impl X509VerifyParamRef {
         }
     }
 
-    /// Gets verification flags.
+    /// Gets the supported public verification policy flags.
+    /// The internal explicit-time marker is not a policy flag.
     #[corresponds(X509_VERIFY_PARAM_get_flags)]
     #[must_use = "Use the returned flags to inspect current configuration."]
     pub fn flags(&self) -> X509VerifyFlags {
         // SAFETY: the native parameter object stays live for this flag query.
         let bits = unsafe { ffi::X509_VERIFY_PARAM_get_flags(self.as_ptr()) };
-        X509VerifyFlags::from_bits_retain(bits)
+        X509VerifyFlags::from_bits_truncate(bits)
     }
 
     /// Sets the expected DNS hostname. An empty name or embedded NUL is invalid.
@@ -209,6 +213,7 @@ impl X509VerifyParamRef {
     }
 
     /// Set the verification time in seconds since the Unix epoch.
+    /// This does not override `X509VerifyFlags::NO_CHECK_TIME`.
     #[corresponds(X509_VERIFY_PARAM_set_time_posix)]
     pub fn set_time(&mut self, time: i64) {
         // SAFETY: The parameter object is live and uniquely borrowed; the
@@ -216,11 +221,47 @@ impl X509VerifyParamRef {
         unsafe { ffi::X509_VERIFY_PARAM_set_time_posix(self.as_ptr(), time) }
     }
 
-    /// Set the verification depth
+    /// Returns whether an explicit verification time is configured.
+    #[must_use = "Use the returned state to inspect the verification time policy."]
+    pub fn has_explicit_time(&self) -> bool {
+        // SAFETY: the native parameter remains live for the flag query.
+        let bits = unsafe { ffi::X509_VERIFY_PARAM_get_flags(self.as_ptr()) };
+        bits & EXPLICIT_TIME_FLAG != 0
+    }
+
+    /// Restore the system clock as the verification time source.
+    ///
+    /// # Errors
+    /// The native parameter update fails.
+    pub fn use_system_time(&mut self) -> Result<(), ErrorStack> {
+        // SAFETY: the parameter is uniquely borrowed; clearing this native
+        // internal marker restores the system clock without modifying other flags.
+        unsafe {
+            cvt(ffi::X509_VERIFY_PARAM_clear_flags(
+                self.as_ptr(),
+                EXPLICIT_TIME_FLAG,
+            ))
+        }
+    }
+
+    /// Limits the number of intermediate certificates, excluding the target and trust anchor.
+    ///
+    /// # Errors
+    /// The depth exceeds the native signed integer range.
     #[corresponds(X509_VERIFY_PARAM_set_depth)]
-    pub fn set_depth(&mut self, depth: c_int) {
+    pub fn set_depth(&mut self, depth: u32) -> Result<(), ErrorStack> {
+        let depth = c_int::try_from(depth).map_err(ErrorStack::internal_error)?;
         // SAFETY: the native verification parameters are uniquely borrowed.
         unsafe { ffi::X509_VERIFY_PARAM_set_depth(self.as_ptr(), depth) }
+        Ok(())
+    }
+
+    /// Returns the configured intermediate-certificate limit, if set.
+    #[corresponds(X509_VERIFY_PARAM_get_depth)]
+    #[must_use = "Use the returned depth to inspect the verification policy."]
+    pub fn depth(&self) -> Option<u32> {
+        // SAFETY: the native parameter remains live for the depth query.
+        u32::try_from(unsafe { ffi::X509_VERIFY_PARAM_get_depth(self.as_ptr()) }).ok()
     }
 
     /// Copies parameters from `src`.
@@ -235,9 +276,43 @@ impl X509VerifyParamRef {
     }
 }
 
+fn validate_flags(flags: X509VerifyFlags) -> Result<(), ErrorStack> {
+    if flags.contains_unknown_bits() {
+        return Err(ErrorStack::internal_error_str(
+            "unsupported certificate verification flags",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_and_depth_are_independent_of_policy_flags() -> Result<(), ErrorStack> {
+        let mut params = X509VerifyParam::new()?;
+        assert!(!params.has_explicit_time());
+        assert_eq!(params.depth(), None);
+        let internal_time_flag = X509VerifyFlags::from_bits_retain(EXPLICIT_TIME_FLAG);
+        assert!(params.set_flags(internal_time_flag).is_err());
+        assert!(!params.has_explicit_time());
+        params.set_time(0);
+        assert!(params.has_explicit_time());
+        assert!(!params.flags().contains_unknown_bits());
+        assert!(params.clear_flags(internal_time_flag).is_err());
+        assert!(params.has_explicit_time());
+        params.set_flags(X509VerifyFlags::CRL_CHECK)?;
+        params.use_system_time()?;
+        assert!(!params.has_explicit_time());
+        assert!(params.flags().contains(X509VerifyFlags::CRL_CHECK));
+        params.set_depth(0)?;
+        assert_eq!(params.depth(), Some(0));
+        params.set_depth(3)?;
+        assert!(params.set_depth(u32::MAX).is_err());
+        assert_eq!(params.depth(), Some(3));
+        Ok(())
+    }
 
     #[test]
     fn flags_roundtrip_without_panicking_wrappers() -> Result<(), ErrorStack> {

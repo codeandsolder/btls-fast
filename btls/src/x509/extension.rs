@@ -15,12 +15,13 @@
 //! let bc = bc.critical().ca().pathlen(1);
 //! let extension: X509Extension = bc.build().unwrap();
 //! ```
-use std::fmt::Write;
+use std::{net::IpAddr, ptr};
 
-use crate::asn1::Asn1Object;
+use crate::asn1::{Asn1BitString, Asn1Integer, Asn1Object};
 use crate::error::ErrorStack;
 use crate::nid::Nid;
 use crate::x509::{GeneralName, Stack, X509Extension, X509v3Context};
+use crate::{cvt, cvt_p, ffi};
 use foreign_types::ForeignType;
 
 /// An extension which indicates whether a certificate is a CA certificate.
@@ -59,8 +60,8 @@ impl BasicConstraints {
         self
     }
 
-    /// Sets the pathlen to an optional non-negative value. The pathlen is the
-    /// maximum number of CAs that can appear below this one in a chain.
+    /// Limits the number of non-self-issued intermediate CAs that may follow
+    /// this CA in a certification path. Requires `ca()` before building.
     pub const fn pathlen(&mut self, pathlen: u32) -> &mut Self {
         self.pathlen = Some(pathlen);
         self
@@ -70,22 +71,33 @@ impl BasicConstraints {
     ///
     /// # Errors
     ///
-    /// Native extension creation rejects the supplied constraints.
+    /// A path length is specified for a non-CA certificate, or native
+    /// extension creation fails.
     pub fn build(&self) -> Result<X509Extension, ErrorStack> {
-        let mut value = String::new();
-        if self.critical {
-            value.push_str("critical,");
+        if self.pathlen.is_some() && !self.ca {
+            return Err(ErrorStack::internal_error_str(
+                "path length requires a CA certificate",
+            ));
         }
-        value.push_str("CA:");
-        if self.ca {
-            value.push_str("TRUE");
-        } else {
-            value.push_str("FALSE");
+        let pathlen = self
+            .pathlen
+            .map(|value| Asn1Integer::from_u64(u64::from(value)))
+            .transpose()?;
+        let mut native = ffi::BASIC_CONSTRAINTS {
+            ca: i32::from(self.ca),
+            pathlen: pathlen
+                .as_ref()
+                .map_or(ptr::null_mut(), ForeignType::as_ptr),
+        };
+        // SAFETY: the initialized native structure and optional owned integer
+        // remain live during synchronous ASN.1 encoding.
+        unsafe {
+            X509Extension::new_internal(
+                Nid::BASIC_CONSTRAINTS,
+                self.critical,
+                (&raw mut native).cast(),
+            )
         }
-        if let Some(pathlen) = self.pathlen {
-            write!(value, ",pathlen:{pathlen}").map_err(ErrorStack::internal_error)?;
-        }
-        X509Extension::new_nid(None, None, Nid::BASIC_CONSTRAINTS, &value)
     }
 }
 
@@ -187,71 +199,37 @@ impl KeyUsage {
     ///
     /// # Errors
     ///
-    /// Native extension creation rejects the selected key usages.
+    /// No usage is selected, encipher-only or decipher-only is selected
+    /// without key agreement, or native extension creation fails.
     pub fn build(&self) -> Result<X509Extension, ErrorStack> {
-        let mut value = String::new();
-        let mut first = true;
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::Critical),
-            "critical",
-        );
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::DigitalSignature),
-            "digitalSignature",
-        );
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::NonRepudiation),
-            "nonRepudiation",
-        );
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::KeyEncipherment),
-            "keyEncipherment",
-        );
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::DataEncipherment),
-            "dataEncipherment",
-        );
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::KeyAgreement),
-            "keyAgreement",
-        );
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::KeyCertSign),
-            "keyCertSign",
-        );
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::CrlSign),
-            "cRLSign",
-        );
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::EncipherOnly),
-            "encipherOnly",
-        );
-        append(
-            &mut value,
-            &mut first,
-            self.contains(KeyUsageFlag::DecipherOnly),
-            "decipherOnly",
-        );
-        X509Extension::new_nid(None, None, Nid::KEY_USAGE, &value)
+        let usages = self.flags >> 1;
+        if usages == 0 {
+            return Err(ErrorStack::internal_error_str("empty key usage"));
+        }
+        if !self.contains(KeyUsageFlag::KeyAgreement)
+            && (self.contains(KeyUsageFlag::EncipherOnly)
+                || self.contains(KeyUsageFlag::DecipherOnly))
+        {
+            return Err(ErrorStack::internal_error_str(
+                "encipher-only and decipher-only require key agreement",
+            ));
+        }
+        ffi::init();
+        // SAFETY: the native allocator returns a new owned bit string;
+        // each RFC 5280 bit index is nonnegative and within the usage mask.
+        unsafe {
+            let bits = Asn1BitString::from_ptr(cvt_p(ffi::ASN1_BIT_STRING_new())?);
+            for bit in 0..9 {
+                if usages & (1 << bit) != 0 {
+                    cvt(ffi::ASN1_BIT_STRING_set_bit(bits.as_ptr(), bit, 1))?;
+                }
+            }
+            X509Extension::new_internal(
+                Nid::KEY_USAGE,
+                self.contains(KeyUsageFlag::Critical),
+                bits.as_ptr().cast(),
+            )
+        }
     }
 }
 
@@ -344,8 +322,11 @@ impl ExtendedKeyUsage {
     ///
     /// # Errors
     ///
-    /// A key usage identifier cannot be parsed or the native extension cannot be created.
+    /// No usage is selected, an identifier cannot be parsed, or native extension creation fails.
     pub fn build(&self) -> Result<X509Extension, ErrorStack> {
+        if self.items.is_empty() {
+            return Err(ErrorStack::internal_error_str("empty extended key usage"));
+        }
         let mut stack = Stack::new()?;
         for item in &self.items {
             stack.push(item.parse::<Asn1Object>()?)?;
@@ -467,7 +448,7 @@ enum RustGeneralName {
     Dns(String),
     Email(String),
     Uri(String),
-    Ip(String),
+    Ip(IpAddr),
     Rid(String),
 }
 
@@ -500,19 +481,19 @@ impl SubjectAlternativeName {
         self
     }
 
-    /// Sets the `email` flag.
+    /// Adds an email name. Supply a nonempty ASCII address without control characters.
     pub fn email(&mut self, email: &str) -> &mut Self {
         self.items.push(RustGeneralName::Email(email.to_owned()));
         self
     }
 
-    /// Sets the `uri` flag.
+    /// Adds a URI name. Supply a nonempty ASCII URI without control characters.
     pub fn uri(&mut self, uri: &str) -> &mut Self {
         self.items.push(RustGeneralName::Uri(uri.to_owned()));
         self
     }
 
-    /// Sets the `dns` flag.
+    /// Adds a DNS name. Supply an ASCII name (use IDNA A-labels for internationalized names).
     pub fn dns(&mut self, dns: &str) -> &mut Self {
         self.items.push(RustGeneralName::Dns(dns.to_owned()));
         self
@@ -524,9 +505,9 @@ impl SubjectAlternativeName {
         self
     }
 
-    /// Sets the `ip` flag.
-    pub fn ip(&mut self, ip: &str) -> &mut Self {
-        self.items.push(RustGeneralName::Ip(ip.to_owned()));
+    /// Adds an IPv4 or IPv6 subject alternative name.
+    pub fn ip(&mut self, ip: IpAddr) -> &mut Self {
+        self.items.push(RustGeneralName::Ip(ip));
         self
     }
 
@@ -534,17 +515,21 @@ impl SubjectAlternativeName {
     ///
     /// # Errors
     ///
-    /// An alternative name is invalid or native extension construction fails.
-    pub fn build(&self, _ctx: &X509v3Context<'_>) -> Result<X509Extension, ErrorStack> {
+    /// No name is supplied, an alternative name has an invalid encoding or
+    /// object identifier, or native extension construction fails.
+    pub fn build(&self) -> Result<X509Extension, ErrorStack> {
+        if self.items.is_empty() {
+            return Err(ErrorStack::internal_error_str(
+                "empty subject alternative name",
+            ));
+        }
         let mut stack = Stack::new()?;
         for item in &self.items {
             let gn = match item {
                 RustGeneralName::Dns(s) => GeneralName::new_dns(s.as_bytes())?,
                 RustGeneralName::Email(s) => GeneralName::new_email(s.as_bytes())?,
                 RustGeneralName::Uri(s) => GeneralName::new_uri(s.as_bytes())?,
-                RustGeneralName::Ip(s) => {
-                    GeneralName::new_ip(s.parse().map_err(|_| ErrorStack::get())?)?
-                }
+                RustGeneralName::Ip(ip) => GeneralName::new_ip(*ip)?,
                 RustGeneralName::Rid(s) => GeneralName::new_rid(s.parse::<Asn1Object>()?)?,
             };
             stack.push(gn)?;
@@ -571,8 +556,86 @@ fn append(value: &mut String, first: &mut bool, should: bool, element: &str) {
 }
 
 #[cfg(test)]
-mod key_usage_tests {
-    use super::{KeyUsage, KeyUsageFlag};
+mod tests {
+    use super::*;
+    use crate::asn1::Asn1Type;
+
+    #[test]
+    fn typed_constraints_preserve_unsigned_path_length() {
+        assert!(BasicConstraints::new().pathlen(0).build().is_err());
+        for pathlen in [0, 127, 128, u32::MAX] {
+            let typed = BasicConstraints::new()
+                .critical()
+                .ca()
+                .pathlen(pathlen)
+                .build()
+                .unwrap();
+            let legacy = X509Extension::new_nid(
+                None,
+                None,
+                Nid::BASIC_CONSTRAINTS,
+                &format!("critical,CA:TRUE,pathlen:{pathlen}"),
+            )
+            .unwrap();
+            assert_eq!(typed.to_der().unwrap(), legacy.to_der().unwrap());
+        }
+        let integer = Asn1Integer::from_u64(u64::MAX).unwrap();
+        assert_eq!(
+            integer.to_der_contents().unwrap(),
+            [0, 255, 255, 255, 255, 255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn typed_key_usage_has_canonical_bit_order_and_rejects_invalid_flags() {
+        assert!(KeyUsage::new().build().is_err());
+        assert!(KeyUsage::new().critical().build().is_err());
+        assert!(KeyUsage::new().encipher_only().build().is_err());
+        assert!(KeyUsage::new().decipher_only().build().is_err());
+        let usage = KeyUsage::new()
+            .critical()
+            .digital_signature()
+            .key_agreement()
+            .encipher_only()
+            .decipher_only()
+            .build()
+            .unwrap();
+        assert_eq!(
+            usage.to_der().unwrap().as_slice(),
+            b"\x30\x0f\x06\x03\x55\x1d\x0f\x01\x01\xff\x04\x05\x03\x03\x07\x89\x80"
+        );
+        assert!(ExtendedKeyUsage::new().build().is_err());
+    }
+
+    #[test]
+    fn alternative_names_require_valid_ia5_encoding_and_typed_addresses() {
+        assert!(SubjectAlternativeName::new().build().is_err());
+        for invalid in ["", "café.example", "name\0.example", "name\n.example"] {
+            assert!(SubjectAlternativeName::new().dns(invalid).build().is_err());
+            assert!(
+                SubjectAlternativeName::new()
+                    .email(invalid)
+                    .build()
+                    .is_err()
+            );
+            assert!(SubjectAlternativeName::new().uri(invalid).build().is_err());
+            let raw =
+                GeneralName::new(ffi::GEN_DNS, Asn1Type::IA5STRING, invalid.as_bytes()).unwrap();
+            assert!(raw.dnsname().is_none());
+        }
+        for address in [
+            IpAddr::from([127, 0, 0, 1]),
+            IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+        ] {
+            let name = GeneralName::new_ip(address).unwrap();
+            assert_eq!(name.ip_address(), Some(address));
+            assert_eq!(format!("{:?}", *name), address.to_string());
+            assert!(SubjectAlternativeName::new().ip(address).build().is_ok());
+        }
+        let malformed =
+            GeneralName::new(ffi::GEN_IPADD, Asn1Type::OCTET_STRING, &[1, 2, 3]).unwrap();
+        assert!(malformed.ip_address().is_none());
+    }
 
     #[test]
     fn all_key_usage_setters_select_distinct_bits() {

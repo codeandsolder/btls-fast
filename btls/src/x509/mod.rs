@@ -198,7 +198,11 @@ impl X509StoreContextRef {
         Ok(())
     }
 
-    /// Returns the verify result of the context.
+    /// Returns the native verification status recorded in the context.
+    ///
+    /// A successful status alone is not evidence that verification has run.
+    /// Use the return value of [`Self::verify_cert`] to determine whether a
+    /// verification operation succeeded.
     #[corresponds(X509_STORE_CTX_get_error)]
     pub fn verify_result(&self) -> X509VerifyResult {
         // SAFETY: The live store context returns an integer error code; decoding it does not borrow native storage.
@@ -331,28 +335,47 @@ impl X509StoreContextRef {
         }
     }
 
-    /// Sets the X509 verification configuration.
+    /// Replaces the X.509 verification parameters before verification begins.
+    ///
+    /// # Errors
+    /// The context is uninitialized or verification has already begun.
     #[corresponds(X509_STORE_CTX_set0_param)]
-    pub fn set_verify_param(&mut self, param: X509VerifyParam) {
-        // SAFETY: The native setter takes ownership of the consumed verification parameter; the context is exclusively borrowed.
+    pub fn set_verify_param(&mut self, param: X509VerifyParam) -> Result<(), ErrorStack> {
+        self.require_fresh_verification()?;
+        // SAFETY: the initialized context is exclusively borrowed and has
+        // not built a chain. No in-progress native verification can hold a
+        // reference to the old parameters. The setter consumes the new owner.
         unsafe { ffi::X509_STORE_CTX_set0_param(self.as_ptr(), param.into_ptr()) }
+        Ok(())
     }
 
     /// Verifies the stored certificate.
     ///
-    /// Returns `true` if verification succeeds. The `error` method will return the specific
-    /// validation error if the certificate was not valid.
+    /// Returns `Ok(true)` on success or `Ok(false)` when the native verifier
+    /// rejects the chain. Inspect [`Self::verify_result`] for the rejection reason.
+    /// Initialize or reset the context before each verification.
     ///
-    /// This will only work inside of a call to `init`.
+    /// # Errors
+    /// The context is uninitialized, or verification has already begun.
     #[corresponds(X509_verify_cert)]
     pub fn verify_cert(&mut self) -> Result<bool, ErrorStack> {
-        if self.verify_param().is_none() {
+        self.require_fresh_verification()?;
+        // SAFETY: the native context is initialized and has no built chain.
+        unsafe { cvt_n(ffi::X509_verify_cert(self.as_ptr())).map(|n| n != 0) }
+    }
+
+    fn require_fresh_verification(&self) -> Result<(), ErrorStack> {
+        if self.cert().is_none() || self.verify_param().is_none() {
             return Err(ErrorStack::internal_error_str(
                 "certificate context is uninitialized",
             ));
         }
-        // SAFETY: the live native context has initialized verification parameters.
-        unsafe { cvt_n(ffi::X509_verify_cert(self.as_ptr())).map(|n| n != 0) }
+        if self.chain().is_some() {
+            return Err(ErrorStack::internal_error_str(
+                "certificate verification has already begun",
+            ));
+        }
+        Ok(())
     }
 
     /// Set the verify result of the context.
@@ -395,7 +418,10 @@ impl X509StoreContextRef {
         u32::try_from(unsafe { ffi::X509_STORE_CTX_get_error_depth(self.as_ptr()) }).ok()
     }
 
-    /// Returns a reference to a complete valid `X509` certificate chain.
+    /// Returns the chain built so far by the native verifier.
+    ///
+    /// It is a verified chain only after successful verification. On failure
+    /// or during a per-certificate callback it may be incomplete or untrusted.
     #[corresponds(X509_STORE_CTX_get0_chain)]
     #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
     pub fn chain(&self) -> Option<&StackRef<X509>> {
@@ -633,10 +659,12 @@ impl X509Ref {
         unsafe { ffi::X509_subject_name_hash(self.as_ptr()) as u32 }
     }
 
-    /// Returns this certificate's subject alternative name entries, if they exist.
+    /// Returns the subject alternative names, or `None` if the extension is absent.
+    ///
+    /// # Errors
+    /// The extension is duplicated, malformed, or native decoding fails.
     #[corresponds(X509_get_ext_d2i)]
-    #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
-    pub fn subject_alt_names(&self) -> Option<Stack<GeneralName>> {
+    pub fn subject_alt_names(&self) -> Result<Option<Stack<GeneralName>>, ErrorStack> {
         self.alt_names(ffi::NID_subject_alt_name)
     }
 
@@ -648,24 +676,41 @@ impl X509Ref {
         unsafe { X509NameRef::from_const_ptr_opt(ffi::X509_get_issuer_name(self.as_ptr())) }
     }
 
-    /// Returns this certificate's issuer alternative name entries, if they exist.
+    /// Returns the issuer alternative names, or `None` if the extension is absent.
+    ///
+    /// # Errors
+    /// The extension is duplicated, malformed, or native decoding fails.
     #[corresponds(X509_get_ext_d2i)]
-    #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
-    pub fn issuer_alt_names(&self) -> Option<Stack<GeneralName>> {
+    pub fn issuer_alt_names(&self) -> Result<Option<Stack<GeneralName>>, ErrorStack> {
         self.alt_names(ffi::NID_issuer_alt_name)
     }
 
-    fn alt_names(&self, nid: c_int) -> Option<Stack<GeneralName>> {
-        // SAFETY: Both call sites supply a native GENERAL_NAMES extension NID,
-        // and the decoder transfers ownership of the stack and its elements.
-        unsafe {
-            let stack = ffi::X509_get_ext_d2i(self.as_ptr(), nid, ptr::null_mut(), ptr::null_mut());
-            if stack.is_null() {
-                None
-            } else {
-                Some(Stack::from_ptr(stack.cast()))
-            }
+    fn alt_names(&self, nid: c_int) -> Result<Option<Stack<GeneralName>>, ErrorStack> {
+        let mut critical = -1;
+        // SAFETY: Both call sites supply a native GENERAL_NAMES extension NID.
+        // Passing a null index makes duplicate extensions an error. The decoder
+        // writes the presence/criticality status and transfers stack ownership.
+        let ptr = unsafe {
+            ffi::X509_get_ext_d2i(self.as_ptr(), nid, &raw mut critical, ptr::null_mut())
+        };
+        if ptr.is_null() {
+            return match critical {
+                -1 => Ok(None),
+                -2 => Err(ErrorStack::internal_error_str(
+                    "duplicate alternative name extension",
+                )),
+                _ => Err(native_error_or("invalid certificate extension")),
+            };
         }
+        // SAFETY: the successful GENERAL_NAMES decoder transfers the stack
+        // and all its elements to this owner.
+        let names = unsafe { Stack::<GeneralName>::from_ptr(ptr.cast()) };
+        // SAFETY: the live owned stack is a decoded GENERAL_NAMES value.
+        let valid = unsafe { ffi::X509_check_alt_name_encoding(names.as_ptr()) };
+        if valid != 1 {
+            return Err(native_error_or("invalid alternative name encoding"));
+        }
+        Ok(Some(names))
     }
 
     /// Returns the optional local certificate alias (PKCS #12 friendly name).
@@ -691,26 +736,43 @@ impl X509Ref {
             .ok_or_else(|| ErrorStack::internal_error_str("invalid native certificate alias"))
     }
 
-    /// Returns this certificate's subject key id, if it exists.
+    /// Returns the cached subject key identifier, if present.
+    ///
+    /// # Errors
+    /// Native certificate extension processing fails.
     #[corresponds(X509_get0_subject_key_id)]
-    #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
-    pub fn subject_key_id(&self) -> Option<&Asn1StringRef> {
-        // SAFETY: The returned subject key identifier is a borrowed embedded ASN.1 string, checked for null.
-        unsafe {
-            let data = ffi::X509_get0_subject_key_id(self.as_ptr());
-            Asn1StringRef::from_const_ptr_opt(data)
-        }
+    pub fn subject_key_id(&self) -> Result<Option<&Asn1StringRef>, ErrorStack> {
+        self.check_extension_cache()?;
+        // SAFETY: the native cache is valid and any returned identifier is
+        // immutably borrowed from this certificate.
+        Ok(unsafe {
+            Asn1StringRef::from_const_ptr_opt(ffi::X509_get0_subject_key_id(self.as_ptr()))
+        })
     }
 
-    /// Returns this certificate's authority key id, if it exists.
+    /// Returns the cached authority key identifier, if the key identifier
+    /// field is present.
+    ///
+    /// # Errors
+    /// Native certificate extension processing fails.
     #[corresponds(X509_get0_authority_key_id)]
-    #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
-    pub fn authority_key_id(&self) -> Option<&Asn1StringRef> {
-        // SAFETY: The returned authority key identifier is borrowed from the certificate and checked for null.
-        unsafe {
-            let data = ffi::X509_get0_authority_key_id(self.as_ptr());
-            Asn1StringRef::from_const_ptr_opt(data)
+    pub fn authority_key_id(&self) -> Result<Option<&Asn1StringRef>, ErrorStack> {
+        self.check_extension_cache()?;
+        // SAFETY: the native cache is valid and any returned identifier is
+        // immutably borrowed from this certificate.
+        Ok(unsafe {
+            Asn1StringRef::from_const_ptr_opt(ffi::X509_get0_authority_key_id(self.as_ptr()))
+        })
+    }
+
+    fn check_extension_cache(&self) -> Result<(), ErrorStack> {
+        // SAFETY: native synchronizes lazy initialization of the immutable
+        // certificate's extension cache and exposes failure via EXFLAG_INVALID.
+        let flags = unsafe { ffi::X509_get_extension_flags(self.as_ptr()) };
+        if flags & ffi::EXFLAG_INVALID.cast_unsigned() != 0 {
+            return Err(native_error_or("invalid certificate extension"));
         }
+        Ok(())
     }
 
     #[corresponds(X509_get_pubkey)]
@@ -850,42 +912,67 @@ impl X509Ref {
 
     /// Checks whether the certificate matches the given hostname.
     ///
-    /// This uses the default hostname matching behavior. Use
-    /// [`X509Ref::check_host_with_flags`] to customize it.
+    /// Uses the default hostname matching behavior, including the native
+    /// common-name fallback. Use [`X509Ref::check_host_with_flags`] to customize it.
+    /// This does not establish certificate trust.
     ///
     /// # Errors
-    ///
-    /// Returns a native error for an invalid host string or certificate matcher failure.
+    /// The hostname is empty or not printable ASCII, the subject alternative
+    /// name extension is invalid, or the native matcher fails.
     pub fn check_host(&self, host: &str) -> Result<bool, ErrorStack> {
         self.check_host_with_flags(host, X509CheckFlags::empty())
     }
 
-    /// Checks whether the certificate matches the given hostname using the supplied flags.
+    /// Checks whether the certificate matches a hostname using the supplied flags.
+    ///
+    /// Supply internationalized names as IDNA A-labels. This does not establish trust.
+    ///
+    /// # Errors
+    /// The hostname is empty or not printable ASCII, the subject alternative
+    /// name extension is invalid, or the native matcher fails.
     #[corresponds(X509_check_host)]
     pub fn check_host_with_flags(
         &self,
         host: &str,
         flags: X509CheckFlags,
     ) -> Result<bool, ErrorStack> {
-        // SAFETY: The host byte slice and certificate stay live for the call; BoringSSL receives the exact host length.
-        unsafe {
-            cvt_n(ffi::X509_check_host(
+        if !is_ia5_name(host.as_bytes()) {
+            return Err(ErrorStack::internal_error_str("invalid hostname encoding"));
+        }
+        // SAFETY: the hostname bytes and certificate stay live during the
+        // native call, which receives the exact byte length.
+        let result = unsafe {
+            ffi::X509_check_host(
                 self.as_ptr(),
                 host.as_ptr().cast(),
                 host.len(),
                 flags.bits(),
                 ptr::null_mut(),
-            ))
-            .map(|n| n == 1)
-        }
+            )
+        };
+        match_identity_result(result)
     }
 
-    #[corresponds(X509_check_ip_asc)]
-    pub fn check_ip_asc(&self, address: &str) -> Result<bool, ErrorStack> {
-        let c_str = CString::new(address).map_err(ErrorStack::internal_error)?;
-
-        // SAFETY: The address is a valid NUL-terminated C string for the duration of the native IP matcher.
-        unsafe { cvt_n(ffi::X509_check_ip_asc(self.as_ptr(), c_str.as_ptr(), 0)).map(|n| n == 1) }
+    /// Checks whether the certificate matches the given IP address.
+    /// This does not establish certificate trust.
+    ///
+    /// # Errors
+    /// The subject alternative name extension is invalid or native matching fails.
+    #[corresponds(X509_check_ip)]
+    pub fn check_ip(&self, address: IpAddr) -> Result<bool, ErrorStack> {
+        let result = match address {
+            IpAddr::V4(address) => {
+                let bytes = address.octets();
+                // SAFETY: bytes is a live four-byte IPv4 address.
+                unsafe { ffi::X509_check_ip(self.as_ptr(), bytes.as_ptr(), bytes.len(), 0) }
+            }
+            IpAddr::V6(address) => {
+                let bytes = address.octets();
+                // SAFETY: bytes is a live sixteen-byte IPv6 address.
+                unsafe { ffi::X509_check_ip(self.as_ptr(), bytes.as_ptr(), bytes.len(), 0) }
+            }
+        };
+        match_identity_result(result)
     }
 
     to_pem! {
@@ -1000,9 +1087,7 @@ impl fmt::Debug for X509 {
         }
         debug_struct.field("issuer", &self.issuer_name());
         debug_struct.field("subject", &self.subject_name());
-        if let Some(subject_alt_names) = &self.subject_alt_names() {
-            debug_struct.field("subject_alt_names", subject_alt_names);
-        }
+        debug_struct.field("subject_alt_names", &self.subject_alt_names());
         debug_struct.field("not_before", &self.not_before());
         debug_struct.field("not_after", &self.not_after());
 
@@ -1030,9 +1115,10 @@ unsafe impl Stackable for X509 {
 pub struct X509v3Context<'a>(ffi::X509V3_CTX, PhantomData<(&'a X509Ref, &'a ConfRef)>);
 
 impl X509v3Context<'_> {
+    /// Borrows the native extension context.
     #[must_use = "Use the returned native representation when crossing the native API boundary."]
-    pub const fn as_ptr(&self) -> *mut ffi::X509V3_CTX {
-        std::ptr::addr_of!(self.0).cast_mut()
+    pub const fn as_ptr(&self) -> *const ffi::X509V3_CTX {
+        &raw const self.0
     }
 }
 
@@ -1049,37 +1135,32 @@ unsafe impl Stackable for X509Extension {
     type StackType = ffi::stack_st_X509_EXTENSION;
 }
 
-// Native extension constructors synchronously consume their context. Keep the
-// fallback native context on this stack and return only an owned extension so
-// neither the fallback nor a borrowed caller context can escape.
+// BoringSSL consumes the configuration through two native parameters. Use
+// one effective database for both, preserving the caller's original context.
 fn with_extension_context(
     conf: Option<&ConfRef>,
     context: Option<&X509v3Context<'_>>,
-    build: impl FnOnce(*mut ffi::CONF, *mut ffi::X509V3_CTX) -> Result<X509Extension, ErrorStack>,
+    build: impl FnOnce(*const ffi::CONF, *const ffi::X509V3_CTX) -> Result<X509Extension, ErrorStack>,
 ) -> Result<X509Extension, ErrorStack> {
-    // SAFETY: BoringSSL initializes the zeroed fallback context when needed;
-    // both native context variants remain live until build returns.
-    unsafe {
-        let mut fallback: ffi::X509V3_CTX = mem::zeroed();
-        let native_context = context.map_or_else(
-            || {
-                ffi::X509V3_set_ctx(
-                    &raw mut fallback,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    0,
-                );
-                &raw mut fallback
-            },
-            X509v3Context::as_ptr,
-        );
-        build(
-            conf.map_or(ptr::null_mut(), ConfRef::as_ptr),
-            native_context,
-        )
+    let explicit = conf.map_or(ptr::null(), |conf| conf.as_ptr().cast_const());
+    let Some(context) = context else {
+        // Native initializes its own temporary context, including its database.
+        return build(explicit, ptr::null());
+    };
+    let inherited = context.0.db;
+    if !explicit.is_null() && !inherited.is_null() && explicit != inherited {
+        return Err(ErrorStack::internal_error_str(
+            "conflicting extension configuration databases",
+        ));
     }
+    if explicit.is_null() || explicit == inherited {
+        return build(inherited, context.as_ptr());
+    }
+    let mut scoped = context.0;
+    // SAFETY: the initialized native context is a local copy. Its borrowed
+    // certificate objects and the explicit configuration outlive this call.
+    unsafe { ffi::X509V3_set_nconf(&raw mut scoped, explicit) };
+    build(explicit, &raw const scoped)
 }
 
 impl X509Extension {
@@ -1089,14 +1170,18 @@ impl X509Extension {
     /// Some extension types, such as `subjectAlternativeName`, require an `X509v3Context` to be
     /// provided.
     ///
-    /// DO NOT CALL THIS WITH UNTRUSTED `value`: `value` is an OpenSSL
-    /// mini-language that can read arbitrary files.
+    /// Do not use untrusted extension values. The native legacy mini-language
+    /// can reference context data and expand inputs into large outputs.
+    ///
+    /// The explicit configuration and the context's configuration must be the
+    /// same database when both are provided. Either may supply the database.
     ///
     /// See the extension module for builder types which will construct certain common extensions.
     ///
     /// # Errors
     ///
-    /// The name or value contains NUL, or native extension parsing fails.
+    /// The name or value contains NUL, the configuration databases conflict,
+    /// or native extension parsing fails.
     pub fn new(
         conf: Option<&ConfRef>,
         context: Option<&X509v3Context>,
@@ -1113,8 +1198,8 @@ impl X509Extension {
                 cvt_p(ffi::X509V3_EXT_nconf(
                     native_conf,
                     native_context,
-                    name.as_ptr().cast_mut(),
-                    value.as_ptr().cast_mut(),
+                    name.as_ptr(),
+                    value.as_ptr(),
                 ))
                 .map(|p| Self::from_ptr(p))
             }
@@ -1127,14 +1212,18 @@ impl X509Extension {
     /// Some extension types, such as `nid::SUBJECT_ALTERNATIVE_NAME`, require an `X509v3Context` to
     /// be provided.
     ///
-    /// DO NOT CALL THIS WITH UNTRUSTED `value`: `value` is an OpenSSL
-    /// mini-language that can read arbitrary files.
+    /// Do not use untrusted extension values. The native legacy mini-language
+    /// can reference context data and expand inputs into large outputs.
+    ///
+    /// The explicit configuration and the context's configuration must be the
+    /// same database when both are provided. Either may supply the database.
     ///
     /// See the extension module for builder types which will construct certain common extensions.
     ///
     /// # Errors
     ///
-    /// The value contains NUL, or native extension parsing fails.
+    /// The value contains NUL, the configuration databases conflict, or
+    /// native extension parsing fails.
     pub fn new_nid(
         conf: Option<&ConfRef>,
         context: Option<&X509v3Context>,
@@ -1151,7 +1240,7 @@ impl X509Extension {
                     native_conf,
                     native_context,
                     name.as_raw(),
-                    value.as_ptr().cast_mut(),
+                    value.as_ptr(),
                 ))
                 .map(|p| Self::from_ptr(p))
             }
@@ -1919,16 +2008,25 @@ impl GeneralName {
         }
     }
 
+    fn new_ia5(type_: c_int, value: &[u8]) -> Result<Self, ErrorStack> {
+        if !is_ia5_name(value) {
+            return Err(ErrorStack::internal_error_str(
+                "alternative name requires nonempty ASCII without control characters",
+            ));
+        }
+        Self::new(type_, Asn1Type::IA5STRING, value)
+    }
+
     pub(crate) fn new_email(email: &[u8]) -> Result<Self, ErrorStack> {
-        Self::new(ffi::GEN_EMAIL, Asn1Type::IA5STRING, email)
+        Self::new_ia5(ffi::GEN_EMAIL, email)
     }
 
     pub(crate) fn new_dns(dns: &[u8]) -> Result<Self, ErrorStack> {
-        Self::new(ffi::GEN_DNS, Asn1Type::IA5STRING, dns)
+        Self::new_ia5(ffi::GEN_DNS, dns)
     }
 
     pub(crate) fn new_uri(uri: &[u8]) -> Result<Self, ErrorStack> {
-        Self::new(ffi::GEN_URI, Asn1Type::IA5STRING, uri)
+        Self::new_ia5(ffi::GEN_URI, uri)
     }
 
     pub(crate) fn new_ip(ip: IpAddr) -> Result<Self, ErrorStack> {
@@ -1951,51 +2049,91 @@ impl GeneralName {
     }
 }
 
+// The native ASN.1 decoder does not validate IA5 encoding. The three
+// alternative-name string formats require ASCII and cannot contain controls.
+fn is_ia5_name(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.is_ascii() && !bytes.iter().any(u8::is_ascii_control)
+}
+
+// A mismatch is not an error. Negative native results must retain their
+// diagnostics rather than becoming false (and leaving the queue populated).
+fn match_identity_result(result: c_int) -> Result<bool, ErrorStack> {
+    match result {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(native_error_or("certificate identity matching failed")),
+    }
+}
+
+// A cached extension error may have no native diagnostic on subsequent
+// reads. Never mistake an empty native queue for an absent extension.
+fn native_error_or(message: &'static str) -> ErrorStack {
+    let error = ErrorStack::get();
+    if error.errors().is_empty() {
+        ErrorStack::internal_error_str(message)
+    } else {
+        error
+    }
+}
+
 impl GeneralNameRef {
     fn ia5_string(&self, ffi_type: c_int) -> Option<&str> {
-        // SAFETY: The type discriminant is checked before accessing the matching IA5 union member; its bytes belong to the live name.
-        unsafe {
+        // SAFETY: The type discriminant is checked before accessing the
+        // matching IA5 union member; its bytes belong to the live name.
+        let bytes = unsafe {
             if (*self.as_ptr()).type_ != ffi_type {
                 return None;
             }
-
-            let asn = Asn1BitStringRef::from_ptr((*self.as_ptr()).d.ia5);
-
-            // IA5Strings are stated to be ASCII (specifically IA5). Hopefully
-            // OpenSSL checks that when loading a certificate but if not we'll
-            // use this instead of from_utf8_unchecked just in case.
-            asn.to_str()
+            let ptr = (*self.as_ptr()).d.ia5;
+            if ptr.is_null() {
+                return None;
+            }
+            Asn1StringRef::from_ptr(ptr).as_slice()
+        };
+        if !is_ia5_name(bytes) {
+            return None;
         }
+        str::from_utf8(bytes).ok()
     }
 
-    /// Returns the contents of this `GeneralName` if it is an `rfc822Name`.
+    /// Returns a valid ASCII `rfc822Name`, or `None` for another name type or invalid encoding.
     #[must_use = "Use the returned certificate attribute or encoded description."]
     pub fn email(&self) -> Option<&str> {
         self.ia5_string(ffi::GEN_EMAIL)
     }
 
-    /// Returns the contents of this `GeneralName` if it is a `dNSName`.
+    /// Returns a valid ASCII `dNSName`, or `None` for another name type or invalid encoding.
     #[must_use = "Use the returned certificate attribute or encoded description."]
     pub fn dnsname(&self) -> Option<&str> {
         self.ia5_string(ffi::GEN_DNS)
     }
 
-    /// Returns the contents of this `GeneralName` if it is an `uniformResourceIdentifier`.
+    /// Returns a valid ASCII `uniformResourceIdentifier`, or `None` for another name type or invalid encoding.
     #[must_use = "Use the returned certificate attribute or encoded description."]
     pub fn uri(&self) -> Option<&str> {
         self.ia5_string(ffi::GEN_URI)
     }
 
-    /// Returns the contents of this `GeneralName` if it is an `iPAddress`.
+    /// Returns the IPv4 or IPv6 address, or `None` if the name is not
+    /// an address or contains an invalid address length.
     #[must_use = "Use the returned certificate attribute or encoded description."]
-    pub fn ipaddress(&self) -> Option<&[u8]> {
-        // SAFETY: The type discriminant is checked before accessing the matching IP union member, borrowed from the live name.
-        unsafe {
+    pub fn ip_address(&self) -> Option<IpAddr> {
+        // SAFETY: The type discriminant is checked before accessing the
+        // matching octet-string union member, borrowed from the live name.
+        let bytes = unsafe {
             if (*self.as_ptr()).type_ != ffi::GEN_IPADD {
                 return None;
             }
-
-            Some(Asn1BitStringRef::from_ptr((*self.as_ptr()).d.ip).as_slice())
+            let ptr = (*self.as_ptr()).d.ip;
+            if ptr.is_null() {
+                return None;
+            }
+            Asn1StringRef::from_ptr(ptr).as_slice()
+        };
+        match bytes.len() {
+            4 => <[u8; 4]>::try_from(bytes).ok().map(IpAddr::from),
+            16 => <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from),
+            _ => None,
         }
     }
 }
@@ -2008,9 +2146,8 @@ impl fmt::Debug for GeneralNameRef {
             formatter.write_str(dnsname)
         } else if let Some(uri) = self.uri() {
             formatter.write_str(uri)
-        } else if let Some(ipaddress) = self.ipaddress() {
-            let result = String::from_utf8_lossy(ipaddress);
-            formatter.write_str(&result)
+        } else if let Some(address) = self.ip_address() {
+            fmt::Display::fmt(&address, formatter)
         } else {
             formatter.write_str("(empty)")
         }
