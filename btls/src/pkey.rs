@@ -390,6 +390,18 @@ where
             .ok_or_else(|| ErrorStack::internal_error_str("no native public-key size"))
     }
 
+    /// Creates an independent public-only key, preserving the algorithm
+    /// and its parameters. No private material or DER roundtrip is required.
+    ///
+    /// # Errors
+    /// The algorithm does not support public-key copying or native allocation fails.
+    #[corresponds(EVP_PKEY_copy_public)]
+    pub fn copy_public_key(&self) -> Result<PKey<Public>, ErrorStack> {
+        // SAFETY: the source key is live and immutable; the native operation
+        // returns an independently owned public-only key or null.
+        unsafe { cvt_p(ffi::EVP_PKEY_copy_public(self.as_ptr())).map(|key| PKey::from_ptr(key)) }
+    }
+
     /// Compares the public component of this key with another.
     #[must_use = "Use this predicate to decide how to handle the current value or connection."]
     pub fn public_eq<U>(&self, other: &PKeyRef<U>) -> bool
@@ -604,9 +616,10 @@ impl PKey<Private> {
     from_der! {
         /// Decodes a DER-encoded private key.
         ///
-        /// This function will automatically attempt to detect the underlying key format, and
-        /// supports the unencrypted PKCS#8 PrivateKeyInfo structures as well as key type specific
-        /// formats.
+        /// This function detects the underlying format using the native default
+        /// algorithms. It supports unencrypted PKCS#8 and algorithm-specific
+        /// formats. For explicit algorithm restrictions on PKCS#8, use
+        /// [`Self::private_key_from_pkcs8`].
         #[corresponds(d2i_AutoPrivateKey)]
         private_key_from_der,
         PKey<Private>,
@@ -722,6 +735,8 @@ impl PKey<Public> {
         /// Decodes a PEM-encoded SubjectPublicKeyInfo structure.
         ///
         /// The input should have a header of `-----BEGIN PUBLIC KEY-----`.
+        /// This uses the native default algorithms. For explicit algorithm
+        /// restrictions on DER SubjectPublicKeyInfo, use [`Self::public_key_from_der`].
         #[corresponds(PEM_read_bio_PUBKEY)]
         public_key_from_pem,
         PKey<Public>,
@@ -1030,6 +1045,21 @@ mod tests {
     }
 
     #[test]
+    fn restricted_rsa_pss_key_cannot_be_downgraded() {
+        let der = include_bytes!("../test/rsa-pss-sha256-spki.der");
+        assert!(PKey::public_key_from_der(der, &[KeyAlgorithm::Rsa]).is_err());
+        assert!(PKey::public_key_from_der(der, &[KeyAlgorithm::RsaPssSha384]).is_err());
+        let key = PKey::public_key_from_der(der, &[KeyAlgorithm::RsaPssSha256]).unwrap();
+        assert_eq!(key.id(), Id::RSAPSS);
+        assert!(key.rsa().is_err());
+        let copy = key.copy_public_key().unwrap();
+        assert_eq!(copy.id(), Id::RSAPSS);
+        assert!(copy.rsa().is_err());
+        assert!(copy.public_eq(&key));
+        assert_eq!(copy.public_key_to_der().unwrap(), der);
+    }
+
+    #[test]
     fn post_quantum_seed_roundtrip() {
         for algorithm in [
             KeyAlgorithm::MlDsa44,
@@ -1043,6 +1073,13 @@ mod tests {
                 PKey::private_key_from_seed(key.private_seed(&mut seed).unwrap(), algorithm)
                     .unwrap();
             assert!(imported.public_eq(&key));
+            let public = key.copy_public_key().unwrap();
+            assert!(public.public_eq(&key));
+            // SAFETY: both native keys remain live during component inspection.
+            unsafe {
+                assert_eq!(ffi::EVP_PKEY_has_public(public.as_ptr()), 1);
+                assert_eq!(ffi::EVP_PKEY_has_private(public.as_ptr()), 0);
+            }
             assert!(PKey::private_key_from_seed(&[], algorithm).is_err());
             assert!(key.raw_private_key_len().is_err());
         }
