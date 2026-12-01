@@ -91,7 +91,7 @@ use crate::ssl::ech::SslEchKeys;
 use crate::ssl::error::InnerError;
 use crate::stack::{StackRef, Stackable};
 use crate::try_int;
-use crate::util::native_input;
+use crate::util::{cleanse_on_error, native_input};
 use crate::x509::store::{X509Store, X509StoreBuilder, X509StoreBuilderRef, X509StoreRef};
 use crate::x509::verify::X509VerifyParamRef;
 use crate::x509::{
@@ -4577,6 +4577,10 @@ impl SslRef {
     }
 
     /// Derives keying material for application use in accordance to RFC 5705.
+    ///
+    /// # Errors
+    /// The handshake is incomplete or the native exporter fails.
+    /// On failure, the output is cleansed.
     #[corresponds(SSL_export_keying_material)]
     pub fn export_keying_material(
         &self,
@@ -4587,7 +4591,7 @@ impl SslRef {
         // SAFETY: The output and optional context buffers
         // stay valid for their supplied native lengths; the live connection
         // only borrows them during derivation.
-        unsafe {
+        let result = unsafe {
             let (context, contextlen, use_context) = context
                 .map_or((ptr::null(), 0, 0), |context| {
                     (context.as_ptr(), context.len(), 1)
@@ -4602,7 +4606,8 @@ impl SslRef {
                 contextlen,
                 use_context,
             ))
-        }
+        };
+        cleanse_on_error(result, out)
     }
 
     /// Sets the session to be used.

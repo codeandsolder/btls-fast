@@ -64,6 +64,17 @@ pub fn cleanse(bytes: &mut [u8]) {
     }
 }
 
+/// Clears potentially partially written output when a native operation fails.
+pub fn cleanse_on_error<T>(
+    result: Result<T, ErrorStack>,
+    output: &mut [u8],
+) -> Result<T, ErrorStack> {
+    if result.is_err() {
+        cleanse(output);
+    }
+    result
+}
+
 /// Owned, fixed-length storage for sensitive bytes.
 ///
 /// The initialized allocation is cleansed on drop, including unwinding.
@@ -337,6 +348,16 @@ mod tests {
                 ptr::from_mut(state).cast(),
             )
         }
+    }
+
+    #[test]
+    fn native_output_cleanup_distinguishes_success_from_failure() {
+        let mut output = [0xa5; 8];
+        cleanse_on_error(Ok(()), &mut output).unwrap();
+        assert_eq!(output, [0xa5; 8]);
+        let error = ErrorStack::internal_error_str("test output failure");
+        assert!(cleanse_on_error(Err::<(), _>(error), &mut output[..4]).is_err());
+        assert_eq!(output, [0, 0, 0, 0, 0xa5, 0xa5, 0xa5, 0xa5]);
     }
 
     #[test]

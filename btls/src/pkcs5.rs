@@ -5,7 +5,7 @@ use crate::cvt;
 use crate::error::ErrorStack;
 use crate::hash::MessageDigest;
 use crate::symm::Cipher;
-use crate::util::SecretBytes;
+use crate::util::{SecretBytes, cleanse_on_error};
 use std::fmt;
 
 /// Key and optional IV derived for a legacy cipher. The owned material is
@@ -112,6 +112,7 @@ pub fn bytes_to_key(
 /// # Errors
 ///
 /// Returns an error for zero iterations, an unsupported digest, or native failure.
+/// Zero iterations leave the output untouched. Other native failures clear it.
 pub fn pbkdf2_hmac(
     pass: &[u8],
     salt: &[u8],
@@ -127,7 +128,7 @@ pub fn pbkdf2_hmac(
     ffi::init();
     // SAFETY: the inputs and digest remain live; native receives the exact
     // capacity of the exclusive output buffer and validates digest support.
-    unsafe {
+    let result = unsafe {
         cvt(ffi::PKCS5_PBKDF2_HMAC(
             pass.as_ptr().cast(),
             pass.len(),
@@ -138,7 +139,8 @@ pub fn pbkdf2_hmac(
             key.len(),
             key.as_mut_ptr(),
         ))
-    }
+    };
+    cleanse_on_error(result, key)
 }
 
 /// Derives a key from a password and salt using the scrypt algorithm.
@@ -146,7 +148,7 @@ pub fn pbkdf2_hmac(
 /// # Errors
 ///
 /// Returns an error for invalid cost parameters, memory-limit exhaustion,
-/// or native derivation failure.
+/// or native derivation failure. The output is cleared on failure.
 pub fn scrypt(
     pass: &[u8],
     salt: &[u8],
@@ -159,7 +161,7 @@ pub fn scrypt(
     ffi::init();
     // SAFETY: input and exclusive output slices provide their exact lengths;
     // native validates the scrypt cost and allocation parameters.
-    unsafe {
+    let result = unsafe {
         cvt(ffi::EVP_PBE_scrypt(
             pass.as_ptr().cast(),
             pass.len(),
@@ -172,7 +174,8 @@ pub fn scrypt(
             key.as_mut_ptr(),
             key.len(),
         ))
-    }
+    };
+    cleanse_on_error(result, key)
 }
 
 #[cfg(test)]
@@ -325,6 +328,16 @@ mod tests {
         let mut out = [0xa5; 32];
         assert!(super::pbkdf2_hmac(b"p", b"s", 0, MessageDigest::sha256(), &mut out).is_err());
         assert_eq!(out, [0xa5; 32]);
+    }
+
+    #[test]
+    fn failed_scrypt_clears_output() {
+        let mut out = [0xa5; 32];
+        assert!(super::scrypt(b"p", b"s", 3, 8, 1, 0, &mut out).is_err());
+        assert_eq!(out, [0; 32]);
+        out.fill(0xa5);
+        assert!(super::scrypt(b"p", b"s", 16_384, 8, 1, 1, &mut out).is_err());
+        assert_eq!(out, [0; 32]);
     }
 
     #[test]
