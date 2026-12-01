@@ -920,14 +920,24 @@ mod tests {
         assert!(PKey::public_key_from_pem(bad).is_err());
         let original = PKey::public_key_from_pem(good).unwrap();
         let bio = crate::bio::MemBioSlice::new(bad).unwrap();
-        let mut output = original.as_ptr();
-        // SAFETY: the BIO is live and the output slot points at a live owned
-        // key. An invalid PEM must leave the existing owner untouched.
+        let original_ptr = original.into_ptr();
+        let mut output = original_ptr;
+        // SAFETY: the live BIO and owned output slot are passed to the
+        // native reader, which may replace the object on success.
         let result = unsafe {
             ffi::PEM_read_bio_PUBKEY(bio.as_ptr(), &raw mut output, None, ptr::null_mut())
         };
+        // SAFETY: a non-null output slot owns the remaining native reference.
+        // Reclaim it even if the native implementation accepted invalid data.
+        let owner = if output.is_null() {
+            None
+        } else {
+            // SAFETY: the non-null output slot transfers one owned reference.
+            Some(unsafe { PKey::<Public>::from_ptr(output) })
+        };
         assert!(result.is_null());
-        assert_eq!(output, original.as_ptr());
+        assert_eq!(output, original_ptr);
+        drop(owner);
         let _ = ErrorStack::get();
     }
 
