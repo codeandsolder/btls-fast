@@ -86,3 +86,145 @@ diff --git a/crypto/pem/internal.h b/crypto/pem/internal.h
    }
  
  #define IMPLEMENT_PEM_write_bio(name, type, str, asn1)                         \
+diff --git a/crypto/pem/pem_pkey.cc b/crypto/pem/pem_pkey.cc
+--- a/crypto/pem/pem_pkey.cc
++++ b/crypto/pem/pem_pkey.cc
+@@ -26,90 +26,73 @@
+ #include <openssl/rand.h>
+ #include <openssl/x509.h>
+ 
++#include "../evp/internal.h"
++#include "../internal.h"
++
+ EVP_PKEY *PEM_read_bio_PrivateKey(BIO *bp, EVP_PKEY **x, pem_password_cb *cb,
+                                   void *u) {
+   char *nm = nullptr;
+-  const unsigned char *p = nullptr;
+-  unsigned char *data = nullptr;
++  uint8_t *data = nullptr;
+   long len;
+-  EVP_PKEY *ret = nullptr;
+-
+   if (!PEM_bytes_read_bio(&data, &len, &nm, PEM_STRING_EVP_PKEY, bp, cb, u)) {
+     return nullptr;
+   }
+-  p = data;
++  bssl::UniquePtr<char> name(nm);
++  bssl::UniquePtr<uint8_t> owned_data(data);
++  if (len <= 0) {
++    OPENSSL_PUT_ERROR(PEM, ERR_R_ASN1_LIB);
++    return nullptr;
++  }
+ 
++  bssl::UniquePtr<EVP_PKEY> key;
+   if (strcmp(nm, PEM_STRING_PKCS8INF) == 0) {
+-    PKCS8_PRIV_KEY_INFO *p8inf;
+-    p8inf = d2i_PKCS8_PRIV_KEY_INFO(nullptr, &p, len);
+-    if (!p8inf) {
+-      goto p8err;
+-    }
+-    ret = EVP_PKCS82PKEY(p8inf);
+-    if (x) {
+-      if (*x) {
+-        EVP_PKEY_free((EVP_PKEY *)*x);
+-      }
+-      *x = ret;
+-    }
+-    PKCS8_PRIV_KEY_INFO_free(p8inf);
++    auto algs = bssl::GetDefaultEVPAlgorithms();
++    key.reset(EVP_PKEY_from_private_key_info(data, len, algs.data(),
++                                             algs.size()));
+   } else if (strcmp(nm, PEM_STRING_PKCS8) == 0) {
+-    PKCS8_PRIV_KEY_INFO *p8inf;
+-    X509_SIG *p8;
+-    int pass_len;
+-    char psbuf[PEM_BUFSIZE];
+-    p8 = d2i_X509_SIG(nullptr, &p, len);
+-    if (!p8) {
+-      goto p8err;
+-    }
+-
+-    pass_len = 0;
+-    if (!cb) {
++    char password[PEM_BUFSIZE];
++    bssl::Cleanup cleanup = [&] {
++      OPENSSL_cleanse(password, sizeof(password));
++    };
++    if (cb == nullptr) {
+       cb = PEM_def_callback;
+     }
+-    pass_len = cb(psbuf, PEM_BUFSIZE, /*enc=*/0, u);
+-    if (pass_len < 0) {
++    int pass_len = cb(password, sizeof(password), /*enc=*/0, u);
++    if (pass_len < 0 || static_cast<size_t>(pass_len) > sizeof(password)) {
+       OPENSSL_PUT_ERROR(PEM, PEM_R_BAD_PASSWORD_READ);
+-      X509_SIG_free(p8);
+-      goto err;
++      return nullptr;
+     }
+-    p8inf = PKCS8_decrypt(p8, psbuf, pass_len);
+-    X509_SIG_free(p8);
+-    OPENSSL_cleanse(psbuf, pass_len);
+-    if (!p8inf) {
+-      goto p8err;
++    auto algs = bssl::GetDefaultEVPAlgorithms();
++    key.reset(PKCS8_from_encrypted_private_key_info(
++        data, len, password, pass_len, algs.data(), algs.size()));
++  } else {
++    int type;
++    if (strcmp(nm, PEM_STRING_RSA) == 0) {
++      type = EVP_PKEY_RSA;
++    } else if (strcmp(nm, PEM_STRING_EC) == 0) {
++      type = EVP_PKEY_EC;
++    } else if (strcmp(nm, PEM_STRING_DSA) == 0) {
++      type = EVP_PKEY_DSA;
++    } else {
++      OPENSSL_PUT_ERROR(PEM, ERR_R_INTERNAL_ERROR);
++      return nullptr;
+     }
+-    ret = EVP_PKCS82PKEY(p8inf);
+-    if (x) {
+-      if (*x) {
+-        EVP_PKEY_free(*x);
+-      }
+-      *x = ret;
++    // Preserve native legacy key format selection, but reject trailing data.
++    const uint8_t *p = data;
++    key.reset(d2i_PrivateKey(type, nullptr, &p, len));
++    if (p != data + len) {
++      key.reset();
+     }
+-    PKCS8_PRIV_KEY_INFO_free(p8inf);
+-  } else if (strcmp(nm, PEM_STRING_RSA) == 0) {
+-    // TODO(davidben): d2i_PrivateKey parses PKCS#8 along with the
+-    // standalone format. This and the cases below probably should not
+-    // accept PKCS#8.
+-    ret = d2i_PrivateKey(EVP_PKEY_RSA, x, &p, len);
+-  } else if (strcmp(nm, PEM_STRING_EC) == 0) {
+-    ret = d2i_PrivateKey(EVP_PKEY_EC, x, &p, len);
+-  } else if (strcmp(nm, PEM_STRING_DSA) == 0) {
+-    ret = d2i_PrivateKey(EVP_PKEY_DSA, x, &p, len);
+-  } else {
+-    // `PEM_bytes_read_bio` should not have returned a PEM type this function
+-    // does not recognized.
+-    OPENSSL_PUT_ERROR(PEM, ERR_R_INTERNAL_ERROR);
+-    goto err;
+   }
+ 
+-p8err:
+-  if (ret == nullptr) {
++  if (key == nullptr) {
+     OPENSSL_PUT_ERROR(PEM, ERR_R_ASN1_LIB);
++    return nullptr;
+   }
+-
+-err:
+-  OPENSSL_free(nm);
+-  OPENSSL_free(data);
++  EVP_PKEY *ret = key.release();
++  if (x != nullptr) {
++    EVP_PKEY_free(*x);
++    *x = ret;
++  }
+   return ret;
+ }
