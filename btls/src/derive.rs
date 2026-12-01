@@ -107,13 +107,13 @@ impl<'a> Deriver<'a> {
         Ok(output)
     }
 
-    /// Derives the complete shared secret in a new buffer.
+    /// Derives the complete shared secret into an owned zeroizing buffer.
     /// # Errors
     /// Allocation or native derivation fails.
-    pub fn derive_to_vec(&mut self) -> Result<Vec<u8>, ErrorStack> {
+    pub fn derive_owned(&mut self) -> Result<SecretBytes, ErrorStack> {
         let mut buf = SecretBytes::zeroed(self.secret_len)?;
         self.derive(&mut buf)?;
-        buf.into_vec(self.secret_len)
+        Ok(buf)
     }
 }
 
@@ -149,16 +149,16 @@ mod test {
         let pkey = PKey::from_ec_key(ec_key).unwrap();
         let pkey2 = PKey::from_ec_key(ec_key2).unwrap();
         let mut deriver = Deriver::new(&pkey, &pkey2).unwrap();
-        let shared = deriver.derive_to_vec().unwrap();
+        let shared = deriver.derive_owned().unwrap();
         let mut reverse = Deriver::new(&pkey2, &pkey).unwrap();
-        assert_eq!(shared, reverse.derive_to_vec().unwrap());
+        assert_eq!(shared.as_ref(), reverse.derive_owned().unwrap().as_ref());
         assert_eq!(shared.len(), 32);
         assert_eq!(deriver.secret_len(), 32);
         let mut short = [0xAA; 31];
         assert!(deriver.derive(&mut short).is_err());
         assert_eq!(short, [0xAA; 31]);
         let mut long = [0xAA; 33];
-        assert_eq!(deriver.derive(&mut long).unwrap(), shared);
+        assert_eq!(deriver.derive(&mut long).unwrap(), shared.as_ref());
         assert_eq!(long[32], 0xAA);
     }
 
@@ -203,10 +203,10 @@ mod test {
         let alice = key();
         let bob = key();
         let mut deriver = Deriver::new(&alice, &bob).unwrap();
-        let secret = deriver.derive_to_vec().unwrap();
+        let secret = deriver.derive_owned().unwrap();
         let mut expected = [0; 256];
         expected[255] = 16;
-        assert_eq!(secret, expected);
+        assert_eq!(secret.as_ref(), expected);
         assert_eq!(deriver.secret_len(), expected.len());
     }
 }

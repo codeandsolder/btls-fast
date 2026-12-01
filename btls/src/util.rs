@@ -64,19 +64,35 @@ pub fn cleanse(bytes: &mut [u8]) {
     }
 }
 
-/// Fixed-length initialized heap storage for sensitive intermediate data.
-/// Cleanses the initialized allocation on every exit path. Ownership may be
-/// transferred explicitly after a successful operation.
+/// Owned, fixed-length storage for sensitive bytes.
+///
+/// The initialized allocation is cleansed on drop, including unwinding.
+/// Borrow the bytes when passing them to cryptographic operations. Debug
+/// output is redacted, and copying the secret requires an explicit operation.
 pub struct SecretBytes(Vec<u8>);
 
 impl SecretBytes {
-    pub(crate) fn zeroed(len: usize) -> Result<Self, ErrorStack> {
+    /// Allocates a zero-initialized secret of the requested length.
+    ///
+    /// # Errors
+    /// The length is not representable or allocation fails.
+    pub fn zeroed(len: usize) -> Result<Self, ErrorStack> {
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(len)
             .map_err(ErrorStack::internal_error)?;
         bytes.resize(len, 0);
         Ok(Self(bytes))
+    }
+
+    /// Copies borrowed bytes into an independently owned secret.
+    ///
+    /// # Errors
+    /// The length is not representable or allocation fails.
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ErrorStack> {
+        let mut secret = Self::zeroed(bytes.len())?;
+        secret.copy_from_slice(bytes);
+        Ok(secret)
     }
 
     pub(crate) fn into_vec(mut self, len: usize) -> Result<Vec<u8>, ErrorStack> {
@@ -101,6 +117,24 @@ impl std::ops::Deref for SecretBytes {
 impl std::ops::DerefMut for SecretBytes {
     fn deref_mut(&mut self) -> &mut [u8] {
         &mut self.0
+    }
+}
+
+impl AsRef<[u8]> for SecretBytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl AsMut<[u8]> for SecretBytes {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self
+    }
+}
+
+impl std::fmt::Debug for SecretBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SecretBytes([redacted])")
     }
 }
 
@@ -233,22 +267,29 @@ impl NativeBuffer {
         std::mem::take(&mut self.0)
     }
 
-    /// Copy a fully initialized native output.
+    /// Borrows a fully initialized native output.
     ///
     /// # Safety
     /// The native call must have initialized exactly len readable bytes in this allocation.
+    unsafe fn bytes(&self, len: usize) -> Result<&[u8], ErrorStack> {
+        // SAFETY: the caller supplies the initialized size; the allocation
+        // remains owned by self throughout the returned borrow.
+        unsafe { native_input(self.0, len) }
+            .ok_or_else(|| ErrorStack::internal_error_str("invalid native output buffer"))
+    }
+
+    /// # Safety
+    /// The native call must have initialized exactly len readable bytes.
     pub unsafe fn copy(&self, len: usize) -> Result<Vec<u8>, ErrorStack> {
-        if len == 0 {
-            return Ok(Vec::new());
-        }
-        if self.0.is_null() || len > isize::MAX.unsigned_abs() {
-            return Err(ErrorStack::internal_error_str(
-                "invalid native output buffer",
-            ));
-        }
-        // SAFETY: The caller supplies the initialized size; the native allocation
-        // remains owned by self until after copying.
-        Ok(unsafe { slice::from_raw_parts(self.0, len) }.to_vec())
+        // SAFETY: the caller supplies the initialized size.
+        Ok(unsafe { self.bytes(len) }?.to_vec())
+    }
+
+    /// # Safety
+    /// The native call must have initialized exactly len readable bytes.
+    pub unsafe fn copy_secret(&self, len: usize) -> Result<SecretBytes, ErrorStack> {
+        // SAFETY: the caller supplies the initialized size.
+        SecretBytes::from_slice(unsafe { self.bytes(len) }?)
     }
 }
 
@@ -296,6 +337,18 @@ mod tests {
                 ptr::from_mut(state).cast(),
             )
         }
+    }
+
+    #[test]
+    fn owned_secret_has_explicit_copy_and_redacted_debug() {
+        let mut source = [1, 2, 3, 4];
+        let mut secret = SecretBytes::from_slice(&source).unwrap();
+        source.fill(0);
+        assert_eq!(secret.as_ref(), [1, 2, 3, 4]);
+        secret.as_mut()[1] = 9;
+        assert_eq!(&*secret, &[1, 9, 3, 4]);
+        assert_eq!(format!("{secret:?}"), "SecretBytes([redacted])");
+        assert!(SecretBytes::zeroed(usize::MAX).is_err());
     }
 
     #[test]

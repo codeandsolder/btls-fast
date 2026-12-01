@@ -121,6 +121,7 @@ mod macros;
 mod bio;
 #[macro_use]
 mod util;
+pub use crate::util::SecretBytes;
 pub mod aead;
 pub mod aes;
 pub mod asn1;
