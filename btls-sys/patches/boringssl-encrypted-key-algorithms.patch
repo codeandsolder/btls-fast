@@ -1,0 +1,77 @@
+diff --git a/include/openssl/pkcs8.h b/include/openssl/pkcs8.h
+--- a/include/openssl/pkcs8.h
++++ b/include/openssl/pkcs8.h
+@@ -82,6 +82,13 @@
+ OPENSSL_EXPORT EVP_PKEY *PKCS8_parse_encrypted_private_key(CBS *cbs,
+                                                            const char *pass,
+                                                            size_t pass_len);
++
++// PKCS8_from_encrypted_private_key_info decrypts exactly one DER-encoded
++// EncryptedPrivateKeyInfo and decodes the complete plaintext with only the
++// specified key algorithms. It returns an owned key or NULL on error.
++OPENSSL_EXPORT EVP_PKEY *PKCS8_from_encrypted_private_key_info(
++    const uint8_t *in, size_t len, const char *pass, size_t pass_len,
++    const EVP_PKEY_ALG *const *algs, size_t num_algs);
+ 
+ // PKCS12_get_key_and_certs parses a PKCS#12 structure from `in`, authenticates
+ // and decrypts it using `password`, sets `*out_key` to the included private
+diff --git a/crypto/pkcs8/pkcs8.cc b/crypto/pkcs8/pkcs8.cc
+--- a/crypto/pkcs8/pkcs8.cc
++++ b/crypto/pkcs8/pkcs8.cc
+@@ -26,6 +26,7 @@
+ #include <openssl/nid.h>
+ #include <openssl/rand.h>
+ 
++#include "../evp/internal.h"
+ #include "../internal.h"
+ #include "internal.h"
+ 
+@@ -378,14 +379,15 @@
+   return ret;
+ }
+ 
+-EVP_PKEY *PKCS8_parse_encrypted_private_key(CBS *cbs, const char *pass,
+-                                            size_t pass_len) {
++static EVP_PKEY *parse_encrypted_private_key(
++    CBS *cbs, const char *pass, size_t pass_len,
++    const EVP_PKEY_ALG *const *algs, size_t num_algs, bool require_full_input) {
+   // See RFC 5208, section 6.
+   CBS epki, algorithm, ciphertext;
+   if (!CBS_get_asn1(cbs, &epki, CBS_ASN1_SEQUENCE) ||
+       !CBS_get_asn1(&epki, &algorithm, CBS_ASN1_SEQUENCE) ||
+       !CBS_get_asn1(&epki, &ciphertext, CBS_ASN1_OCTETSTRING) ||
+-      CBS_len(&epki) != 0) {
++      CBS_len(&epki) != 0 || (require_full_input && CBS_len(cbs) != 0)) {
+     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_DECODE_ERROR);
+     return nullptr;
+   }
+@@ -397,11 +399,26 @@
+     return nullptr;
+   }
+ 
+-  CBS pki;
+-  CBS_init(&pki, out, out_len);
+-  EVP_PKEY *ret = EVP_parse_private_key(&pki);
++  EVP_PKEY *ret =
++      EVP_PKEY_from_private_key_info(out, out_len, algs, num_algs);
+   OPENSSL_free(out);
+   return ret;
++}
++
++EVP_PKEY *PKCS8_parse_encrypted_private_key(CBS *cbs, const char *pass,
++                                            size_t pass_len) {
++  auto algs = GetDefaultEVPAlgorithms();
++  return parse_encrypted_private_key(cbs, pass, pass_len, algs.data(),
++                                     algs.size(), false);
++}
++
++EVP_PKEY *PKCS8_from_encrypted_private_key_info(
++    const uint8_t *in, size_t len, const char *pass, size_t pass_len,
++    const EVP_PKEY_ALG *const *algs, size_t num_algs) {
++  CBS cbs;
++  CBS_init(&cbs, in, len);
++  return parse_encrypted_private_key(&cbs, pass, pass_len, algs, num_algs,
++                                     true);
+ }
+ 
+ int PKCS8_marshal_encrypted_private_key(CBB *out, int pbe_nid,

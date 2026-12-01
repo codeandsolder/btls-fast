@@ -28,14 +28,13 @@ use std::fmt;
 use std::mem;
 use std::ptr;
 
-use crate::bio::MemBioSlice;
 use crate::dh::Dh;
 use crate::dsa::Dsa;
 use crate::ec::EcKey;
 use crate::error::ErrorStack;
 use crate::ffi;
 use crate::rsa::Rsa;
-use crate::util::{CallbackState, invoke_passwd_cb};
+use crate::util::SecretBytes;
 use crate::{cvt, cvt_0i, cvt_p};
 
 /// A tag type indicating that a key only has parameters.
@@ -675,57 +674,59 @@ impl PKey<Private> {
         unsafe { Self::decode_der(der, algorithms, ffi::EVP_PKEY_from_private_key_info) }
     }
 
-    /// Deserializes an encrypted DER-formatted PKCS#8 private key using a password callback.
-    ///
-    /// The callback should copy the password into the provided buffer and return the number of
-    /// bytes written.
+    /// Decodes encrypted PKCS#8 with the supplied password callback and
+    /// exact algorithm allowlist. The callback runs in Rust and writes into
+    /// a zeroizing buffer of the native PEM password capacity.
     ///
     /// # Errors
-    ///
-    /// Returns an error for invalid DER, trailing data, an unsuccessful password callback,
-    /// decryption failure, or native allocation failure.
-    pub fn private_key_from_pkcs8_callback<F>(der: &[u8], callback: F) -> Result<Self, ErrorStack>
+    /// Invalid callback length, callback failure, disallowed algorithm,
+    /// malformed or trailing DER data, or decryption failure.
+    pub fn private_key_from_pkcs8_callback<F>(
+        der: &[u8],
+        algorithms: &[KeyAlgorithm],
+        callback: F,
+    ) -> Result<Self, ErrorStack>
     where
         F: FnOnce(&mut [u8]) -> Result<usize, ErrorStack>,
     {
-        // SAFETY: the BIO and uniquely borrowed callback state survive the
-        // native synchronous invocation, and the FFI callback is panic-contained.
-        unsafe {
-            ffi::init();
-            let mut cb = CallbackState::new(callback);
-            let bio = MemBioSlice::new(der)?;
-            let result = cvt_p(ffi::d2i_PKCS8PrivateKey_bio(
-                bio.as_ptr(),
-                ptr::null_mut(),
-                Some(invoke_passwd_cb::<F>),
-                std::ptr::addr_of_mut!(cb).cast(),
-            ))
-            .map(|p| Self::from_ptr(p));
-            let key = cb.finish(result)?;
-            if bio.remaining_len() != 0 {
-                return Err(ErrorStack::internal_error_str(
-                    "trailing encrypted PKCS#8 DER data",
-                ));
-            }
-            Ok(key)
-        }
+        let mut password = SecretBytes::zeroed(ffi::PEM_BUFSIZE as _)?;
+        let len = callback(&mut password)?;
+        let password = password.get(..len).ok_or_else(|| {
+            ErrorStack::internal_error_str("password callback returned an invalid length")
+        })?;
+        Self::private_key_from_pkcs8_passphrase(der, password, algorithms)
     }
 
-    /// Deserializes an encrypted DER-formatted PKCS#8 private key with the supplied password.
+    /// Decodes exactly one encrypted PKCS#8 PrivateKeyInfo using the supplied
+    /// length-delimited password and exact algorithm allowlist.
     ///
-    /// The password is a length-delimited byte string, including any embedded NUL bytes.
+    /// The password may include embedded NUL bytes. Unlike the native PEM
+    /// callback, direct input does not impose a fixed password buffer size.
     ///
     /// # Errors
-    ///
-    /// Returns an error for an oversized passphrase, invalid DER, decryption failure,
-    /// or native allocation failure.
+    /// An empty allowlist, disallowed algorithm, malformed or trailing DER
+    /// data, decryption failure, or native allocation failure.
+    #[corresponds(PKCS8_from_encrypted_private_key_info)]
     pub fn private_key_from_pkcs8_passphrase(
         der: &[u8],
         passphrase: &[u8],
+        algorithms: &[KeyAlgorithm],
     ) -> Result<Self, ErrorStack> {
-        Self::private_key_from_pkcs8_callback(der, |out| {
-            crate::util::copy_passphrase(passphrase, out)
-        })
+        ffi::init();
+        let algorithms = KeyAlgorithm::native_list(algorithms)?;
+        // SAFETY: all byte slices and the array of immutable native algorithm
+        // descriptors stay live for the complete synchronous decrypt/decode.
+        unsafe {
+            cvt_p(ffi::PKCS8_from_encrypted_private_key_info(
+                der.as_ptr(),
+                der.len(),
+                passphrase.as_ptr().cast(),
+                passphrase.len(),
+                algorithms.as_ptr(),
+                algorithms.len(),
+            ))
+            .map(|key| Self::from_ptr(key))
+        }
     }
 }
 
@@ -808,18 +809,23 @@ mod tests {
                 .private_key_to_der_pkcs8_passphrase(Cipher::aes_128_cbc(), password)
                 .unwrap();
             let from_pem = PKey::private_key_from_pem_passphrase(&pem, password).unwrap();
-            let from_der = PKey::private_key_from_pkcs8_passphrase(&der, password).unwrap();
+            let from_der =
+                PKey::private_key_from_pkcs8_passphrase(&der, password, &[KeyAlgorithm::Rsa])
+                    .unwrap();
             assert!(from_pem.public_eq(&key));
             assert!(from_der.public_eq(&key));
             let mut trailing = der.clone();
             trailing.push(0);
-            assert!(PKey::private_key_from_pkcs8_passphrase(&trailing, password).is_err());
+            assert!(
+                PKey::private_key_from_pkcs8_passphrase(&trailing, password, &[KeyAlgorithm::Rsa])
+                    .is_err()
+            );
             for error in [
                 PKey::private_key_from_pem_callback(&pem, |_| {
                     Err(ErrorStack::internal_error_str("refused password"))
                 })
                 .unwrap_err(),
-                PKey::private_key_from_pkcs8_callback(&der, |_| {
+                PKey::private_key_from_pkcs8_callback(&der, &[KeyAlgorithm::Rsa], |_| {
                     Err(ErrorStack::internal_error_str("refused password"))
                 })
                 .unwrap_err(),
@@ -827,9 +833,14 @@ mod tests {
                 assert_eq!(error.to_string(), "[refused password]");
             }
             assert!(PKey::private_key_from_pem_callback(&pem, |out| Ok(out.len() + 1)).is_err());
-            assert!(PKey::private_key_from_pkcs8_callback(&der, |out| Ok(out.len() + 1)).is_err());
+            assert!(
+                PKey::private_key_from_pkcs8_callback(&der, &[KeyAlgorithm::Rsa], |out| Ok(out
+                    .len()
+                    + 1))
+                .is_err()
+            );
             let panic = std::panic::catch_unwind(|| {
-                let _ = PKey::private_key_from_pkcs8_callback(&der, |_| {
+                let _ = PKey::private_key_from_pkcs8_callback(&der, &[KeyAlgorithm::Rsa], |_| {
                     panic!("password callback panic")
                 });
             });
@@ -851,14 +862,48 @@ mod tests {
     #[test]
     fn test_encrypted_pkcs8_passphrase() {
         let key = include_bytes!("../test/pkcs8.der");
-        PKey::private_key_from_pkcs8_passphrase(key, b"mypass").unwrap();
+        PKey::private_key_from_pkcs8_passphrase(key, b"mypass", &[KeyAlgorithm::Rsa]).unwrap();
+    }
+
+    #[test]
+    fn encrypted_pkcs8_uses_exact_algorithm_allowlist() {
+        let key = PKey::generate(KeyAlgorithm::EcP384).unwrap();
+        let password = b"binary\0password";
+        let der = key
+            .private_key_to_der_pkcs8_passphrase(Cipher::aes_128_cbc(), password)
+            .unwrap();
+        for denied in [
+            &[][..],
+            &[KeyAlgorithm::EcP256][..],
+            &[KeyAlgorithm::Rsa][..],
+        ] {
+            assert!(PKey::private_key_from_pkcs8_passphrase(&der, password, denied).is_err());
+        }
+        let allowed = [KeyAlgorithm::EcP384];
+        assert!(
+            PKey::private_key_from_pkcs8_passphrase(&der, password, &allowed)
+                .unwrap()
+                .public_eq(&key)
+        );
+        assert!(PKey::private_key_from_pkcs8_passphrase(&der, b"wrong", &allowed).is_err());
+    }
+
+    #[test]
+    fn encrypted_pkcs8_rejects_trailing_decrypted_plaintext() {
+        // PBES2/AES-128-CBC with PBKDF2-HMAC-SHA256 (2048 iterations),
+        // encrypting the existing pkcs8-nocrypt.der fixture followed by a NUL.
+        let der = include_bytes!("../test/pkcs8-trailing-plaintext.der");
+        assert!(
+            PKey::private_key_from_pkcs8_passphrase(der, b"test-framing", &[KeyAlgorithm::Rsa],)
+                .is_err()
+        );
     }
 
     #[test]
     fn test_encrypted_pkcs8_callback() {
         let mut password_queried = false;
         let key = include_bytes!("../test/pkcs8.der");
-        PKey::private_key_from_pkcs8_callback(key, |password| {
+        PKey::private_key_from_pkcs8_callback(key, &[KeyAlgorithm::Rsa], |password| {
             password_queried = true;
             password[..6].copy_from_slice(b"mypass");
             Ok(6)
