@@ -644,12 +644,12 @@ fn certificate_and_request_support_configured_signers() {
         }
     }
 
-    use crate::pkey::Id;
+    use crate::pkey::KeyAlgorithm;
     use crate::rsa::Padding;
     use crate::sign::RsaPssSaltlen;
 
     let rsa = pkey();
-    let ed25519 = PKey::generate(Id::ED25519).unwrap();
+    let ed25519 = PKey::generate(KeyAlgorithm::Ed25519).unwrap();
     let mut name = X509Name::builder().unwrap();
     name.append_entry_by_nid(Nid::COMMONNAME, "signing test")
         .unwrap();

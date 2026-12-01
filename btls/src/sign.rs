@@ -10,15 +10,15 @@
 //! the operation when signing or verifying. They cannot accept streaming updates.
 //!
 //! ```compile_fail
-//! use btls::{hash::MessageDigest, pkey::{Id, PKey}, sign::Signer};
-//! let key = PKey::generate(Id::ED25519).unwrap();
+//! use btls::{hash::MessageDigest, pkey::{KeyAlgorithm, PKey}, sign::Signer};
+//! let key = PKey::generate(KeyAlgorithm::Ed25519).unwrap();
 //! let mut signer = Signer::new_without_digest(&key).unwrap();
 //! signer.update(b"prefix").unwrap();
 //! ```
 //!
 //! ```compile_fail
-//! use btls::{pkey::{Id, PKey}, sign::Signer};
-//! let key = PKey::generate(Id::ED25519).unwrap();
+//! use btls::{pkey::{KeyAlgorithm, PKey}, sign::Signer};
+//! let key = PKey::generate(KeyAlgorithm::Ed25519).unwrap();
 //! let signer = Signer::new_without_digest(&key).unwrap();
 //! let _ = signer.sign_oneshot_to_vec(b"first");
 //! let _ = signer.sign_oneshot_to_vec(b"second");
@@ -657,8 +657,8 @@ mod test {
 
     #[test]
     fn single_message_ed25519_does_not_accept_a_prehash() {
-        use crate::pkey::Id;
-        let key = PKey::generate(Id::ED25519).unwrap();
+        use crate::pkey::KeyAlgorithm;
+        let key = PKey::generate(KeyAlgorithm::Ed25519).unwrap();
         let md = MessageDigest::sha256();
         assert!(Signer::new(md, &key).is_err());
         assert!(Verifier::new(md, &key).is_err());

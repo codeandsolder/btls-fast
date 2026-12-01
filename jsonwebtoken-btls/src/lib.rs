@@ -8,7 +8,7 @@ use btls::{
     hash::{self, MessageDigest},
     memcmp,
     nid::Nid,
-    pkey::{Id, PKey, Private, Public},
+    pkey::{Id, KeyAlgorithm, PKey, Private, Public},
     rsa::{Padding, Rsa},
     sign::{RsaPssSaltlen, Signer, Verifier},
 };
@@ -134,7 +134,12 @@ fn public_key(algorithm: Algorithm, key: &DecodingKey) -> Result<PKey<Public>> {
                     EcPoint::from_bytes(&group, bytes).map_err(|error| native_error(&error))?;
                 EcKey::from_public_key(&point).map_err(|error| native_error(&error))?
             } else {
-                PKey::public_key_from_der(bytes)
+                let permitted = match algorithm {
+                    Algorithm::ES256 => KeyAlgorithm::EcP256,
+                    Algorithm::ES384 => KeyAlgorithm::EcP384,
+                    _ => return Err(new_error(ErrorKind::InvalidAlgorithm)),
+                };
+                PKey::public_key_from_der(bytes, &[permitted])
                     .map_err(|error| native_error(&error))?
                     .ec_key()
                     .map_err(|error| native_error(&error))?
@@ -148,9 +153,9 @@ fn public_key(algorithm: Algorithm, key: &DecodingKey) -> Result<PKey<Public>> {
         AlgorithmFamily::Ed => {
             let bytes = key.try_get_as_bytes()?;
             let key = if bytes.len() == 32 {
-                PKey::public_key_from_raw_bytes(bytes, Id::ED25519)
+                PKey::public_key_from_raw_bytes(bytes, KeyAlgorithm::Ed25519)
             } else {
-                PKey::public_key_from_der(bytes)
+                PKey::public_key_from_der(bytes, &[KeyAlgorithm::Ed25519])
             }
             .map_err(|error| native_error(&error))?;
             if key.id() != Id::ED25519 {
@@ -566,7 +571,7 @@ mod tests {
 
     #[test]
     fn ed25519_jwk_and_key_formats() -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let key = PKey::generate(Id::ED25519)?;
+        let key = PKey::generate(KeyAlgorithm::Ed25519)?;
         let private = EncodingKey::from_ed_der(&key.private_key_to_der_pkcs8()?);
         let public = DecodingKey::from_ed_der(&key.public_key_to_der()?);
         roundtrip(Algorithm::EdDSA, &private, &public)?;

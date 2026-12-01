@@ -123,7 +123,7 @@ mod test {
 
     use crate::ec::{EcGroup, EcKey};
     use crate::nid::Nid;
-    use crate::pkey::PKey;
+    use crate::pkey::{KeyAlgorithm, PKey};
 
     #[test]
     fn incompatible_keys_cannot_be_bound() {
@@ -131,7 +131,7 @@ mod test {
             EcKey::generate(&EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap()).unwrap(),
         )
         .unwrap();
-        let other = PKey::generate(Id::X25519).unwrap();
+        let other = PKey::generate(KeyAlgorithm::X25519).unwrap();
         assert!(Deriver::new(&ec, &other).is_err());
         assert!(Deriver::new(&other, &ec).is_err());
         let different_curve = PKey::from_ec_key(
@@ -164,8 +164,8 @@ mod test {
 
     #[test]
     fn x25519_invalid_peer_cleanses_output() {
-        let key = PKey::generate(Id::X25519).unwrap();
-        let peer = PKey::public_key_from_raw_bytes(&[0; 32], Id::X25519).unwrap();
+        let key = PKey::generate(KeyAlgorithm::X25519).unwrap();
+        let peer = PKey::public_key_from_raw_bytes(&[0; 32], KeyAlgorithm::X25519).unwrap();
         let mut deriver = Deriver::new(&key, &peer).unwrap();
         let mut output = [0xAA; 33];
         assert!(deriver.derive(&mut output).is_err());
