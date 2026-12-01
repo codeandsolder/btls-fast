@@ -1024,6 +1024,19 @@ mod tests {
     }
 
     #[test]
+    fn sec1_private_key_without_optional_public_point() {
+        let der = include_bytes!("../test/sec1-no-public.der");
+        let original = PKey::private_key_from_pem(include_bytes!("../test/ecdsa-key.pem")).unwrap();
+        let parsed = PKey::private_key_from_der(der).unwrap();
+        assert_eq!(parsed.id(), Id::EC);
+        assert!(parsed.public_eq(&original));
+
+        let mut trailing = SecretBytes::zeroed(der.len() + 1).unwrap();
+        trailing[..der.len()].copy_from_slice(der);
+        assert!(PKey::private_key_from_der(&trailing).is_err());
+    }
+
+    #[test]
     fn test_private_key_from_der() {
         let key = include_bytes!("../test/key.der");
         PKey::private_key_from_der(key).unwrap();

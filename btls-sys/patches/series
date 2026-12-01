@@ -50,3 +50,4 @@ always boringssl-x509-reference-policy.patch
 always boringssl-tls-config-framing.patch
 always boringssl-trust-anchor-framing.patch
 always boringssl-atomic-cert-properties.patch
+always boringssl-private-key-format.patch
