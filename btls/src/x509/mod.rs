@@ -1919,16 +1919,25 @@ impl GeneralName {
         }
     }
 
+    fn new_ia5(type_: c_int, value: &[u8]) -> Result<Self, ErrorStack> {
+        if !is_ia5_name(value) {
+            return Err(ErrorStack::internal_error_str(
+                "alternative name requires nonempty ASCII without control characters",
+            ));
+        }
+        Self::new(type_, Asn1Type::IA5STRING, value)
+    }
+
     pub(crate) fn new_email(email: &[u8]) -> Result<Self, ErrorStack> {
-        Self::new(ffi::GEN_EMAIL, Asn1Type::IA5STRING, email)
+        Self::new_ia5(ffi::GEN_EMAIL, email)
     }
 
     pub(crate) fn new_dns(dns: &[u8]) -> Result<Self, ErrorStack> {
-        Self::new(ffi::GEN_DNS, Asn1Type::IA5STRING, dns)
+        Self::new_ia5(ffi::GEN_DNS, dns)
     }
 
     pub(crate) fn new_uri(uri: &[u8]) -> Result<Self, ErrorStack> {
-        Self::new(ffi::GEN_URI, Asn1Type::IA5STRING, uri)
+        Self::new_ia5(ffi::GEN_URI, uri)
     }
 
     pub(crate) fn new_ip(ip: IpAddr) -> Result<Self, ErrorStack> {
@@ -1951,24 +1960,33 @@ impl GeneralName {
     }
 }
 
+// The native ASN.1 decoder does not validate IA5 encoding. The three
+// alternative-name string formats require ASCII and cannot contain controls.
+fn is_ia5_name(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.is_ascii() && !bytes.iter().any(u8::is_ascii_control)
+}
+
 impl GeneralNameRef {
     fn ia5_string(&self, ffi_type: c_int) -> Option<&str> {
-        // SAFETY: The type discriminant is checked before accessing the matching IA5 union member; its bytes belong to the live name.
-        unsafe {
+        // SAFETY: The type discriminant is checked before accessing the
+        // matching IA5 union member; its bytes belong to the live name.
+        let bytes = unsafe {
             if (*self.as_ptr()).type_ != ffi_type {
                 return None;
             }
-
-            let asn = Asn1BitStringRef::from_ptr((*self.as_ptr()).d.ia5);
-
-            // IA5Strings are stated to be ASCII (specifically IA5). Hopefully
-            // OpenSSL checks that when loading a certificate but if not we'll
-            // use this instead of from_utf8_unchecked just in case.
-            asn.to_str()
+            let ptr = (*self.as_ptr()).d.ia5;
+            if ptr.is_null() {
+                return None;
+            }
+            Asn1StringRef::from_ptr(ptr).as_slice()
+        };
+        if !is_ia5_name(bytes) {
+            return None;
         }
+        str::from_utf8(bytes).ok()
     }
 
-    /// Returns the contents of this `GeneralName` if it is an `rfc822Name`.
+    /// Returns a valid ASCII `rfc822Name`, or `None` for another name type or invalid encoding.
     #[must_use = "Use the returned certificate attribute or encoded description."]
     pub fn email(&self) -> Option<&str> {
         self.ia5_string(ffi::GEN_EMAIL)
@@ -1980,22 +1998,32 @@ impl GeneralNameRef {
         self.ia5_string(ffi::GEN_DNS)
     }
 
-    /// Returns the contents of this `GeneralName` if it is an `uniformResourceIdentifier`.
+    /// Returns a valid ASCII `uniformResourceIdentifier`, or `None` for another name type or invalid encoding.
     #[must_use = "Use the returned certificate attribute or encoded description."]
     pub fn uri(&self) -> Option<&str> {
         self.ia5_string(ffi::GEN_URI)
     }
 
-    /// Returns the contents of this `GeneralName` if it is an `iPAddress`.
+    /// Returns the IPv4 or IPv6 address, or `None` if the name is not
+    /// an address or contains an invalid address length.
     #[must_use = "Use the returned certificate attribute or encoded description."]
-    pub fn ipaddress(&self) -> Option<&[u8]> {
-        // SAFETY: The type discriminant is checked before accessing the matching IP union member, borrowed from the live name.
-        unsafe {
+    pub fn ip_address(&self) -> Option<IpAddr> {
+        // SAFETY: The type discriminant is checked before accessing the
+        // matching octet-string union member, borrowed from the live name.
+        let bytes = unsafe {
             if (*self.as_ptr()).type_ != ffi::GEN_IPADD {
                 return None;
             }
-
-            Some(Asn1BitStringRef::from_ptr((*self.as_ptr()).d.ip).as_slice())
+            let ptr = (*self.as_ptr()).d.ip;
+            if ptr.is_null() {
+                return None;
+            }
+            Asn1StringRef::from_ptr(ptr).as_slice()
+        };
+        if let Ok(octets) = <[u8; 4]>::try_from(bytes) {
+            Some(IpAddr::from(octets))
+        } else {
+            <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from)
         }
     }
 }
@@ -2008,9 +2036,8 @@ impl fmt::Debug for GeneralNameRef {
             formatter.write_str(dnsname)
         } else if let Some(uri) = self.uri() {
             formatter.write_str(uri)
-        } else if let Some(ipaddress) = self.ipaddress() {
-            let result = String::from_utf8_lossy(ipaddress);
-            formatter.write_str(&result)
+        } else if let Some(address) = self.ip_address() {
+            fmt::Display::fmt(&address, formatter)
         } else {
             formatter.write_str("(empty)")
         }

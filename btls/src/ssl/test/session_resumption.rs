@@ -562,7 +562,7 @@ fn cached_session_uses_current_native_verification_time() {
         .unwrap();
     let san = SubjectAlternativeName::new()
         .dns("foobar.com")
-        .build(&leaf.x509v3_context(Some(&ca), None))
+        .build()
         .unwrap();
     leaf.append_extension(&san).unwrap();
     let leaf = leaf

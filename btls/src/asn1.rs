@@ -536,6 +536,22 @@ foreign_type_and_impl_send_sync! {
 }
 
 impl Asn1Integer {
+    /// Constructs an ASN.1 integer from an unsigned 64-bit value.
+    ///
+    /// # Errors
+    /// Native allocation or integer initialization fails.
+    #[corresponds(ASN1_INTEGER_set_uint64)]
+    pub fn from_u64(value: u64) -> Result<Self, ErrorStack> {
+        ffi::init();
+        // SAFETY: native returns a new owned integer, then initializes it
+        // without narrowing the unsigned input.
+        unsafe {
+            let integer = Self::from_ptr(cvt_p(ffi::ASN1_INTEGER_new())?);
+            cvt(ffi::ASN1_INTEGER_set_uint64(integer.as_ptr(), value))?;
+            Ok(integer)
+        }
+    }
+
     /// Converts a bignum to an `Asn1Integer`.
     ///
     /// Corresponds to [`BN_to_ASN1_INTEGER`]. Also see
