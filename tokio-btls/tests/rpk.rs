@@ -4,7 +4,7 @@
 // two-step credential APIs used by btls, so exercise those shims end to end.
 // https://datatracker.ietf.org/doc/html/rfc7250
 
-use btls::pkey::PKey;
+use btls::pkey::{KeyAlgorithm, PKey};
 use btls::ssl::{
     CertificateType, Error as SslError, Ssl, SslAcceptor, SslAlert, SslConnector, SslCredential,
     SslMethod, SslVerifyError, SslVerifyMode,
@@ -60,7 +60,8 @@ async fn connect(
     is_ok_cell: &Arc<OnceLock<bool>>,
 ) -> Result<SslStream<TcpStream>, SslError> {
     let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
-    let spki = PKey::public_key_from_der(&std::fs::read(spki_path).unwrap()).unwrap();
+    let spki = PKey::public_key_from_der(&std::fs::read(spki_path).unwrap(), &[KeyAlgorithm::Rsa])
+        .unwrap();
     let is_ok_cell = Arc::clone(is_ok_cell);
 
     connector

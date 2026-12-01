@@ -1,29 +1,10 @@
 //! Public/private key processing.
 //!
-//! Asymmetric public key algorithms solve the problem of establishing and sharing
-//! secret keys to securely send and receive messages.
-//! This system uses a pair of keys: a public key, which can be freely
-//! distributed, and a private key, which is kept to oneself. An entity may
-//! encrypt information using a user's public key. The encrypted information can
-//! only be deciphered using that user's private key.
-//!
-//! This module offers support for five popular algorithms:
-//!
-//! * RSA
-//!
-//! * DSA
-//!
-//! * Diffie-Hellman
-//!
-//! * Elliptic Curves
-//!
-//! * HMAC
-//!
-//! These algorithms rely on hard mathematical problems - namely integer factorization,
-//! discrete logarithms, and elliptic curve relationships - that currently do not
-//! yield efficient solutions. This property ensures the security of these
-//! cryptographic algorithms.
-//!
+//! Keys have separate public and private components and support operations
+//! determined by their algorithm and parameters. Use [`KeyAlgorithm`] to
+//! select the exact algorithm for key generation, raw import, or DER decoding.
+//! Use [`Id`] to inspect an existing key's broad algorithm family.
+
 //! # Example
 //!
 //! Generate a 2048-bit RSA public/private key pair and print the public key.
@@ -47,15 +28,13 @@ use std::fmt;
 use std::mem;
 use std::ptr;
 
-use crate::bio::MemBioSlice;
 use crate::dh::Dh;
 use crate::dsa::Dsa;
 use crate::ec::EcKey;
 use crate::error::ErrorStack;
 use crate::ffi;
 use crate::rsa::Rsa;
-use crate::try_int;
-use crate::util::{CallbackState, invoke_passwd_cb};
+use crate::util::SecretBytes;
 use crate::{cvt, cvt_0i, cvt_p};
 
 /// A tag type indicating that a key only has parameters.
@@ -87,10 +66,16 @@ impl Id {
         DH = ffi::EVP_PKEY_DH;
         EC = ffi::EVP_PKEY_EC;
         ED25519 = ffi::EVP_PKEY_ED25519;
-        ED448 = ffi::EVP_PKEY_ED448;
         X25519 = ffi::EVP_PKEY_X25519;
-        X448 = ffi::EVP_PKEY_X448;
-        HKDF = ffi::EVP_PKEY_HKDF;
+        ML_DSA_44 = ffi::EVP_PKEY_ML_DSA_44;
+        ML_DSA_65 = ffi::EVP_PKEY_ML_DSA_65;
+        ML_DSA_87 = ffi::EVP_PKEY_ML_DSA_87;
+        ML_KEM_768 = ffi::EVP_PKEY_ML_KEM_768;
+        ML_KEM_1024 = ffi::EVP_PKEY_ML_KEM_1024;
+        SLH_DSA_SHA2_128S = ffi::EVP_PKEY_SLH_DSA_SHA2_128S;
+        SLH_DSA_SHA2_128S_WITH_SHA256 = ffi::EVP_PKEY_SLH_DSA_SHA2_128S_WITH_SHA256;
+        SLH_DSA_SHAKE_256F = ffi::EVP_PKEY_SLH_DSA_SHAKE_256F;
+        XWING = ffi::EVP_PKEY_XWING;
     }
 
     /// Creates a `Id` from an integer representation.
@@ -103,6 +88,98 @@ impl Id {
     #[must_use = "The returned native representation is needed by the caller."]
     pub const fn as_raw(self) -> c_int {
         self.0
+    }
+}
+
+/// A complete native key algorithm, including curve or RSA-PSS restrictions.
+///
+/// Unlike [`Id`], this selects an exact parameterization for construction.
+/// Operations not implemented for an algorithm return a native error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyAlgorithm {
+    /// Unrestricted RSA (generation uses 2048 bits and exponent 65537).
+    Rsa,
+    /// RSA-PSS restricted to SHA-256 and matching MGF1 parameters.
+    RsaPssSha256,
+    /// RSA-PSS restricted to SHA-384 and matching MGF1 parameters.
+    RsaPssSha384,
+    /// RSA-PSS restricted to SHA-512 and matching MGF1 parameters.
+    RsaPssSha512,
+    /// ECDSA/ECDH on P-224.
+    EcP224,
+    /// ECDSA/ECDH on P-256.
+    EcP256,
+    /// ECDSA/ECDH on P-384.
+    EcP384,
+    /// ECDSA/ECDH on P-521.
+    EcP521,
+    /// X25519 key agreement.
+    X25519,
+    /// Ed25519 signatures.
+    Ed25519,
+    /// ML-DSA-44 signatures.
+    MlDsa44,
+    /// ML-DSA-65 signatures.
+    MlDsa65,
+    /// ML-DSA-87 signatures.
+    MlDsa87,
+    /// ML-KEM-768 encapsulation.
+    MlKem768,
+    /// ML-KEM-1024 encapsulation.
+    MlKem1024,
+    /// SLH-DSA-SHA2-128s signatures.
+    SlhDsaSha2128s,
+    /// HashSLH-DSA-SHA2-128s with SHA-256 prehashing.
+    SlhDsaSha2128sWithSha256,
+    /// SLH-DSA-SHAKE-256f signatures.
+    SlhDsaShake256f,
+    /// X-Wing hybrid encapsulation; no X.509 encoding.
+    XWing,
+    /// Legacy DSA decoding; EVP operations are not supported.
+    Dsa,
+}
+
+impl KeyAlgorithm {
+    fn native(self) -> *const ffi::EVP_PKEY_ALG {
+        // SAFETY: every getter returns an immutable, process-lifetime native
+        // algorithm descriptor, with no caller-supplied pointer or state.
+        unsafe {
+            match self {
+                Self::Rsa => ffi::EVP_pkey_rsa(),
+                Self::RsaPssSha256 => ffi::EVP_pkey_rsa_pss_sha256(),
+                Self::RsaPssSha384 => ffi::EVP_pkey_rsa_pss_sha384(),
+                Self::RsaPssSha512 => ffi::EVP_pkey_rsa_pss_sha512(),
+                Self::EcP224 => ffi::EVP_pkey_ec_p224(),
+                Self::EcP256 => ffi::EVP_pkey_ec_p256(),
+                Self::EcP384 => ffi::EVP_pkey_ec_p384(),
+                Self::EcP521 => ffi::EVP_pkey_ec_p521(),
+                Self::X25519 => ffi::EVP_pkey_x25519(),
+                Self::Ed25519 => ffi::EVP_pkey_ed25519(),
+                Self::MlDsa44 => ffi::EVP_pkey_ml_dsa_44(),
+                Self::MlDsa65 => ffi::EVP_pkey_ml_dsa_65(),
+                Self::MlDsa87 => ffi::EVP_pkey_ml_dsa_87(),
+                Self::MlKem768 => ffi::EVP_pkey_ml_kem_768(),
+                Self::MlKem1024 => ffi::EVP_pkey_ml_kem_1024(),
+                Self::SlhDsaSha2128s => ffi::EVP_pkey_slh_dsa_sha2_128s(),
+                Self::SlhDsaSha2128sWithSha256 => ffi::EVP_pkey_slh_dsa_sha2_128s_with_sha256(),
+                Self::SlhDsaShake256f => ffi::EVP_pkey_slh_dsa_shake_256f(),
+                Self::XWing => ffi::EVP_pkey_xwing(),
+                Self::Dsa => ffi::EVP_pkey_dsa(),
+            }
+        }
+    }
+
+    fn native_list(algorithms: &[Self]) -> Result<Vec<*const ffi::EVP_PKEY_ALG>, ErrorStack> {
+        if algorithms.is_empty() {
+            return Err(ErrorStack::internal_error_str(
+                "no permitted key algorithms",
+            ));
+        }
+        let mut list = Vec::new();
+        list.try_reserve_exact(algorithms.len())
+            .map_err(ErrorStack::internal_error)?;
+        list.extend(algorithms.iter().copied().map(Self::native));
+        Ok(list)
     }
 }
 
@@ -197,9 +274,18 @@ macro_rules! raw_key_accessors {
 }
 
 impl<T> PKeyRef<T> {
-    /// Returns a copy of the internal RSA key.
+    /// Returns an owned reference to the unrestricted RSA key.
+    ///
+    /// # Errors
+    /// The key is not unrestricted RSA. RSA-PSS keys must retain their EVP
+    /// restrictions and cannot be extracted as a general-purpose RSA key.
     #[corresponds(EVP_PKEY_get1_RSA)]
     pub fn rsa(&self) -> Result<Rsa<T>, ErrorStack> {
+        if self.id() == Id::RSAPSS {
+            return Err(ErrorStack::internal_error_str(
+                "RSA-PSS restrictions must be retained",
+            ));
+        }
         // SAFETY: the live native key stays borrowed during extraction;
         // get1 returns a separate owned reference or null for a type mismatch.
         unsafe {
@@ -249,19 +335,21 @@ impl<T> PKeyRef<T> {
         unsafe { Id::from_raw(ffi::EVP_PKEY_id(self.as_ptr())) }
     }
 
-    /// Returns the native signature capacity in bytes.
+    /// Returns the native algorithm-specific key size in bytes.
+    /// This is not a signature capacity for algorithms which cannot sign.
+    /// For an initialized signer, use its signature capacity instead.
     ///
     /// # Errors
     ///
     /// Returns an error for an unsupported, missing, or invalid key type.
     #[corresponds(EVP_PKEY_size)]
-    pub fn signature_capacity(&self) -> Result<usize, ErrorStack> {
+    pub fn key_size_bytes(&self) -> Result<usize, ErrorStack> {
         // SAFETY: the borrowed native key remains valid throughout the query.
         let size = unsafe { ffi::EVP_PKEY_size(self.as_ptr()) };
         usize::try_from(size)
             .ok()
             .filter(|&size| size > 0)
-            .ok_or_else(|| ErrorStack::internal_error_str("no native signature capacity"))
+            .ok_or_else(|| ErrorStack::internal_error_str("no native key size"))
     }
 }
 
@@ -285,7 +373,9 @@ where
         ffi::i2d_PUBKEY
     }
 
-    /// Returns the native public-key strength in bits.
+    /// Returns the native algorithm-specific public-key size in bits.
+    /// For RSA this is the modulus length, for EC the group-order length.
+    /// This does not measure cryptographic security strength.
     ///
     /// # Errors
     ///
@@ -297,7 +387,19 @@ where
         u32::try_from(bits)
             .ok()
             .filter(|&bits| bits > 0)
-            .ok_or_else(|| ErrorStack::internal_error_str("no native public-key strength"))
+            .ok_or_else(|| ErrorStack::internal_error_str("no native public-key size"))
+    }
+
+    /// Creates an independent public-only key, preserving the algorithm
+    /// and its parameters. No private material or DER roundtrip is required.
+    ///
+    /// # Errors
+    /// The algorithm does not support public-key copying or native allocation fails.
+    #[corresponds(EVP_PKEY_copy_public)]
+    pub fn copy_public_key(&self) -> Result<PKey<Public>, ErrorStack> {
+        // SAFETY: the source key is live and immutable; the native operation
+        // returns an independently owned public-only key or null.
+        unsafe { cvt_p(ffi::EVP_PKEY_copy_public(self.as_ptr())).map(|key| PKey::from_ptr(key)) }
     }
 
     /// Compares the public component of this key with another.
@@ -360,6 +462,8 @@ where
         raw_private_key,
         EVP_PKEY_get_raw_private_key
     );
+
+    raw_key_accessors!(private_seed_len, private_seed, EVP_PKEY_get_private_seed);
 }
 
 impl<T> fmt::Debug for PKey<T> {
@@ -371,11 +475,19 @@ impl<T> fmt::Debug for PKey<T> {
             Id::DH => "DH",
             Id::EC => "EC",
             Id::ED25519 => "Ed25519",
-            Id::ED448 => "Ed448",
+            Id::X25519 => "X25519",
+            Id::ML_DSA_44 => "ML-DSA-44",
+            Id::ML_DSA_65 => "ML-DSA-65",
+            Id::ML_DSA_87 => "ML-DSA-87",
+            Id::ML_KEM_768 => "ML-KEM-768",
+            Id::ML_KEM_1024 => "ML-KEM-1024",
+            Id::SLH_DSA_SHA2_128S => "SLH-DSA-SHA2-128s",
+            Id::SLH_DSA_SHA2_128S_WITH_SHA256 => "HashSLH-DSA-SHA2-128s",
+            Id::SLH_DSA_SHAKE_256F => "SLH-DSA-SHAKE-256f",
+            Id::XWING => "X-Wing",
             _ => "unknown",
         };
         fmt.debug_struct("PKey").field("algorithm", &alg).finish()
-        // TODO: Print details for each specific type of key
     }
 }
 
@@ -385,7 +497,57 @@ impl<T> Clone for PKey<T> {
     }
 }
 
+type NativeDerDecoder = unsafe extern "C" fn(
+    *const u8,
+    usize,
+    *const *const ffi::EVP_PKEY_ALG,
+    usize,
+) -> *mut ffi::EVP_PKEY;
+
+type NativeRawDecoder =
+    unsafe extern "C" fn(*const ffi::EVP_PKEY_ALG, *const u8, usize) -> *mut ffi::EVP_PKEY;
+
 impl<T> PKey<T> {
+    /// # Safety
+    /// The decoder must return a newly owned key with components matching
+    /// the marker T, or null; it must not retain its input pointers.
+    unsafe fn decode_der(
+        der: &[u8],
+        algorithms: &[KeyAlgorithm],
+        decode: NativeDerDecoder,
+    ) -> Result<Self, ErrorStack> {
+        ffi::init();
+        let algorithms = KeyAlgorithm::native_list(algorithms)?;
+        // SAFETY: the decoder contract is supplied by the caller. The full
+        // input and descriptor array are live and readable for this call.
+        unsafe {
+            cvt_p(decode(
+                der.as_ptr(),
+                der.len(),
+                algorithms.as_ptr(),
+                algorithms.len(),
+            ))
+            .map(|key| Self::from_ptr(key))
+        }
+    }
+
+    /// # Safety
+    /// The decoder must return a newly owned key with components matching
+    /// the marker T, or null; it must not retain its input pointers.
+    unsafe fn decode_raw(
+        bytes: &[u8],
+        algorithm: KeyAlgorithm,
+        decode: NativeRawDecoder,
+    ) -> Result<Self, ErrorStack> {
+        ffi::init();
+        // SAFETY: the decoder contract is supplied by the caller. The
+        // descriptor is process-lifetime and the input is live and readable.
+        unsafe {
+            cvt_p(decode(algorithm.native(), bytes.as_ptr(), bytes.len()))
+                .map(|key| Self::from_ptr(key))
+        }
+    }
+
     /// Creates a new `PKey` containing an RSA key.
     #[corresponds(EVP_PKEY_assign_RSA)]
     pub fn from_rsa(rsa: Rsa<T>) -> Result<Self, ErrorStack> {
@@ -424,40 +586,45 @@ impl<T> PKey<T> {
 }
 
 impl PKey<Private> {
-    /// Generates a private key for key types that support parameterless
-    /// `EVP_PKEY_keygen`.
-    ///
-    /// This is primarily useful for modern "raw" key types such as X25519,
-    /// Ed25519, Ed448, and X448.
-    ///
-    /// Algorithms that require explicit generation parameters (for example RSA
-    /// key size or an EC group) should use their dedicated APIs instead, such
-    /// as [`Rsa::generate`] and [`EcKey::generate`].
-    #[corresponds(EVP_PKEY_keygen)]
+    /// Generates a private key for the specified algorithm and parameters.
+    /// RSA uses the native 2048-bit default; for custom RSA sizes use
+    /// [`Rsa::generate`].
     ///
     /// # Errors
-    ///
-    /// Returns an error for unsupported algorithms, allocation, or native generation failure.
-    pub fn generate(id: Id) -> Result<Self, ErrorStack> {
-        // SAFETY: allocation and keygen initialization use the live algorithm
-        // descriptor; the context is always freed before returning.
+    /// The algorithm does not implement key generation, or native generation fails.
+    #[corresponds(EVP_PKEY_generate_from_alg)]
+    pub fn generate(algorithm: KeyAlgorithm) -> Result<Self, ErrorStack> {
+        ffi::init();
+        // SAFETY: the descriptor is immutable and process-lifetime. The
+        // function returns a newly owned private key or null.
         unsafe {
-            ffi::init();
-
-            let ctx = cvt_p(ffi::EVP_PKEY_CTX_new_id(id.as_raw(), ptr::null_mut()))?;
-
-            let result = (|| {
-                cvt(ffi::EVP_PKEY_keygen_init(ctx))?;
-
-                let mut pkey = ptr::null_mut();
-                cvt(ffi::EVP_PKEY_keygen(ctx, &raw mut pkey))?;
-
-                Ok(Self::from_ptr(pkey))
-            })();
-
-            ffi::EVP_PKEY_CTX_free(ctx);
-            result
+            cvt_p(ffi::EVP_PKEY_generate_from_alg(algorithm.native()))
+                .map(|key| Self::from_ptr(key))
         }
+    }
+
+    /// Imports a private key in its algorithm-specific raw representation.
+    /// Seed-based formats (such as ML-DSA) use [`Self::private_key_from_seed`].
+    ///
+    /// # Errors
+    /// Unsupported representation, invalid key bytes, or native allocation failure.
+    #[corresponds(EVP_PKEY_from_raw_private_key)]
+    pub fn private_key_from_raw_bytes(
+        bytes: &[u8],
+        algorithm: KeyAlgorithm,
+    ) -> Result<Self, ErrorStack> {
+        // SAFETY: this native import returns an owned private key.
+        unsafe { Self::decode_raw(bytes, algorithm, ffi::EVP_PKEY_from_raw_private_key) }
+    }
+
+    /// Imports a private key from its algorithm-defined seed representation.
+    ///
+    /// # Errors
+    /// Unsupported seed format, invalid seed length, or native allocation failure.
+    #[corresponds(EVP_PKEY_from_private_seed)]
+    pub fn private_key_from_seed(seed: &[u8], algorithm: KeyAlgorithm) -> Result<Self, ErrorStack> {
+        // SAFETY: this native import returns an owned private key.
+        unsafe { Self::decode_raw(seed, algorithm, ffi::EVP_PKEY_from_private_seed) }
     }
 
     private_key_from_pem! {
@@ -481,9 +648,10 @@ impl PKey<Private> {
     from_der! {
         /// Decodes a DER-encoded private key.
         ///
-        /// This function will automatically attempt to detect the underlying key format, and
-        /// supports the unencrypted PKCS#8 PrivateKeyInfo structures as well as key type specific
-        /// formats.
+        /// This function detects the underlying format using the native default
+        /// algorithms. It supports unencrypted PKCS#8 and algorithm-specific
+        /// formats. For explicit algorithm restrictions on PKCS#8, use
+        /// [`Self::private_key_from_pkcs8`].
         #[corresponds(d2i_AutoPrivateKey)]
         private_key_from_der,
         PKey<Private>,
@@ -492,88 +660,74 @@ impl PKey<Private> {
     }
 
     /// Decodes an entire DER-encoded, unencrypted PKCS#8 PrivateKeyInfo.
+    /// Only the specified algorithms and parameters are permitted.
+    /// Applications must still enforce their desired RSA size limits.
     ///
     /// # Errors
-    ///
-    /// Returns an error for an unrepresentable size, invalid encoding,
-    /// trailing data, or native conversion failure.
-    #[corresponds(d2i_PKCS8_PRIV_KEY_INFO)]
-    pub fn private_key_from_pkcs8(der: &[u8]) -> Result<Self, ErrorStack> {
-        let len = try_int(der.len())?;
-        ffi::init();
-        let mut input = der.as_ptr();
-        // SAFETY: the full DER slice is readable, and null output requests a
-        // new native object. The native parser advances input over consumed bytes.
-        let info = unsafe {
-            cvt_p(ffi::d2i_PKCS8_PRIV_KEY_INFO(
-                ptr::null_mut(),
-                &raw mut input,
-                len,
-            ))?
-        };
-        let result = if input == der.as_ptr().wrapping_add(der.len()) {
-            // SAFETY: info is a live PKCS#8 object, and conversion returns
-            // an independently allocated owned key on success.
-            unsafe { cvt_p(ffi::EVP_PKCS82PKEY(info)).map(|key| Self::from_ptr(key)) }
-        } else {
-            Err(ErrorStack::internal_error_str("trailing PKCS#8 DER data"))
-        };
-        // SAFETY: native conversion borrows info but never consumes ownership.
-        unsafe { ffi::PKCS8_PRIV_KEY_INFO_free(info) };
-        result
+    /// The allowlist is empty, the key is not permitted, the encoding is
+    /// invalid or has trailing data, or native decoding fails.
+    #[corresponds(EVP_PKEY_from_private_key_info)]
+    pub fn private_key_from_pkcs8(
+        der: &[u8],
+        algorithms: &[KeyAlgorithm],
+    ) -> Result<Self, ErrorStack> {
+        // SAFETY: the native PrivateKeyInfo decoder returns an owned private key.
+        unsafe { Self::decode_der(der, algorithms, ffi::EVP_PKEY_from_private_key_info) }
     }
 
-    /// Deserializes an encrypted DER-formatted PKCS#8 private key using a password callback.
-    ///
-    /// The callback should copy the password into the provided buffer and return the number of
-    /// bytes written.
+    /// Decodes encrypted PKCS#8 with the supplied password callback and
+    /// exact algorithm allowlist. The callback runs in Rust and writes into
+    /// a zeroizing buffer of the native PEM password capacity.
     ///
     /// # Errors
-    ///
-    /// Returns an error for invalid DER, trailing data, an unsuccessful password callback,
-    /// decryption failure, or native allocation failure.
-    pub fn private_key_from_pkcs8_callback<F>(der: &[u8], callback: F) -> Result<Self, ErrorStack>
+    /// Invalid callback length, callback failure, disallowed algorithm,
+    /// malformed or trailing DER data, or decryption failure.
+    pub fn private_key_from_pkcs8_callback<F>(
+        der: &[u8],
+        algorithms: &[KeyAlgorithm],
+        callback: F,
+    ) -> Result<Self, ErrorStack>
     where
         F: FnOnce(&mut [u8]) -> Result<usize, ErrorStack>,
     {
-        // SAFETY: the BIO and uniquely borrowed callback state survive the
-        // native synchronous invocation, and the FFI callback is panic-contained.
-        unsafe {
-            ffi::init();
-            let mut cb = CallbackState::new(callback);
-            let bio = MemBioSlice::new(der)?;
-            let result = cvt_p(ffi::d2i_PKCS8PrivateKey_bio(
-                bio.as_ptr(),
-                ptr::null_mut(),
-                Some(invoke_passwd_cb::<F>),
-                std::ptr::addr_of_mut!(cb).cast(),
-            ))
-            .map(|p| Self::from_ptr(p));
-            let key = cb.finish(result)?;
-            if bio.remaining_len() != 0 {
-                return Err(ErrorStack::internal_error_str(
-                    "trailing encrypted PKCS#8 DER data",
-                ));
-            }
-            Ok(key)
-        }
+        let mut password = SecretBytes::zeroed(ffi::PEM_BUFSIZE as _)?;
+        let len = callback(&mut password)?;
+        let password = password.get(..len).ok_or_else(|| {
+            ErrorStack::internal_error_str("password callback returned an invalid length")
+        })?;
+        Self::private_key_from_pkcs8_passphrase(der, password, algorithms)
     }
 
-    /// Deserializes an encrypted DER-formatted PKCS#8 private key with the supplied password.
+    /// Decodes exactly one encrypted PKCS#8 PrivateKeyInfo using the supplied
+    /// length-delimited password and exact algorithm allowlist.
     ///
-    /// The password is a length-delimited byte string, including any embedded NUL bytes.
+    /// The password may include embedded NUL bytes. Unlike the native PEM
+    /// callback, direct input does not impose a fixed password buffer size.
     ///
     /// # Errors
-    ///
-    /// Returns an error for an oversized passphrase, invalid DER, decryption failure,
-    /// or native allocation failure.
+    /// An empty allowlist, disallowed algorithm, malformed or trailing DER
+    /// data, decryption failure, or native allocation failure.
+    #[corresponds(PKCS8_from_encrypted_private_key_info)]
     pub fn private_key_from_pkcs8_passphrase(
         der: &[u8],
         passphrase: &[u8],
+        algorithms: &[KeyAlgorithm],
     ) -> Result<Self, ErrorStack> {
-        Self::private_key_from_pkcs8_callback(der, |out| {
-            crate::util::copy_passphrase(passphrase, out)
-        })
+        ffi::init();
+        let algorithms = KeyAlgorithm::native_list(algorithms)?;
+        // SAFETY: all byte slices and the array of immutable native algorithm
+        // descriptors stay live for the complete synchronous decrypt/decode.
+        unsafe {
+            cvt_p(ffi::PKCS8_from_encrypted_private_key_info(
+                der.as_ptr(),
+                der.len(),
+                passphrase.as_ptr().cast(),
+                passphrase.len(),
+                algorithms.as_ptr(),
+                algorithms.len(),
+            ))
+            .map(|key| Self::from_ptr(key))
+        }
     }
 }
 
@@ -582,39 +736,41 @@ impl PKey<Public> {
     ///
     /// # Errors
     /// The algorithm or key bytes are not supported.
-    #[corresponds(EVP_PKEY_new_raw_public_key)]
-    pub fn public_key_from_raw_bytes(bytes: &[u8], id: Id) -> Result<Self, ErrorStack> {
-        ffi::init();
-        // SAFETY: the immutable byte slice is readable for its entire length;
-        // the native call returns an owned EVP_PKEY or null.
-        unsafe {
-            cvt_p(ffi::EVP_PKEY_new_raw_public_key(
-                id.as_raw(),
-                ptr::null_mut(),
-                bytes.as_ptr(),
-                bytes.len(),
-            ))
-            .map(|key| Self::from_ptr(key))
-        }
+    #[corresponds(EVP_PKEY_from_raw_public_key)]
+    pub fn public_key_from_raw_bytes(
+        bytes: &[u8],
+        algorithm: KeyAlgorithm,
+    ) -> Result<Self, ErrorStack> {
+        // SAFETY: this native import returns an owned public-only key.
+        unsafe { Self::decode_raw(bytes, algorithm, ffi::EVP_PKEY_from_raw_public_key) }
     }
 
     from_pem! {
         /// Decodes a PEM-encoded SubjectPublicKeyInfo structure.
         ///
         /// The input should have a header of `-----BEGIN PUBLIC KEY-----`.
+        /// This uses the native default algorithms. For explicit algorithm
+        /// restrictions on DER SubjectPublicKeyInfo, use [`Self::public_key_from_der`].
         #[corresponds(PEM_read_bio_PUBKEY)]
         public_key_from_pem,
         PKey<Public>,
         ffi::PEM_read_bio_PUBKEY
     }
 
-    from_der! {
-        /// Decodes a DER-encoded SubjectPublicKeyInfo structure.
-        #[corresponds(d2i_PUBKEY)]
-        public_key_from_der,
-        PKey<Public>,
-        ffi::d2i_PUBKEY,
-        ::libc::c_long
+    /// Decodes an entire DER-encoded SubjectPublicKeyInfo, allowing only
+    /// the specified algorithms and parameters. Applications must still
+    /// enforce their desired RSA size limits.
+    ///
+    /// # Errors
+    /// The allowlist is empty, the key is not permitted, the encoding is
+    /// invalid or has trailing data, or native decoding fails.
+    #[corresponds(EVP_PKEY_from_subject_public_key_info)]
+    pub fn public_key_from_der(
+        der: &[u8],
+        algorithms: &[KeyAlgorithm],
+    ) -> Result<Self, ErrorStack> {
+        // SAFETY: the native SubjectPublicKeyInfo decoder returns an owned public-only key.
+        unsafe { Self::decode_der(der, algorithms, ffi::EVP_PKEY_from_subject_public_key_info) }
     }
 }
 
@@ -654,18 +810,23 @@ mod tests {
                 .private_key_to_der_pkcs8_passphrase(Cipher::aes_128_cbc(), password)
                 .unwrap();
             let from_pem = PKey::private_key_from_pem_passphrase(&pem, password).unwrap();
-            let from_der = PKey::private_key_from_pkcs8_passphrase(&der, password).unwrap();
+            let from_der =
+                PKey::private_key_from_pkcs8_passphrase(&der, password, &[KeyAlgorithm::Rsa])
+                    .unwrap();
             assert!(from_pem.public_eq(&key));
             assert!(from_der.public_eq(&key));
             let mut trailing = der.clone();
             trailing.push(0);
-            assert!(PKey::private_key_from_pkcs8_passphrase(&trailing, password).is_err());
+            assert!(
+                PKey::private_key_from_pkcs8_passphrase(&trailing, password, &[KeyAlgorithm::Rsa])
+                    .is_err()
+            );
             for error in [
                 PKey::private_key_from_pem_callback(&pem, |_| {
                     Err(ErrorStack::internal_error_str("refused password"))
                 })
                 .unwrap_err(),
-                PKey::private_key_from_pkcs8_callback(&der, |_| {
+                PKey::private_key_from_pkcs8_callback(&der, &[KeyAlgorithm::Rsa], |_| {
                     Err(ErrorStack::internal_error_str("refused password"))
                 })
                 .unwrap_err(),
@@ -673,9 +834,14 @@ mod tests {
                 assert_eq!(error.to_string(), "[refused password]");
             }
             assert!(PKey::private_key_from_pem_callback(&pem, |out| Ok(out.len() + 1)).is_err());
-            assert!(PKey::private_key_from_pkcs8_callback(&der, |out| Ok(out.len() + 1)).is_err());
+            assert!(
+                PKey::private_key_from_pkcs8_callback(&der, &[KeyAlgorithm::Rsa], |out| Ok(out
+                    .len()
+                    + 1))
+                .is_err()
+            );
             let panic = std::panic::catch_unwind(|| {
-                let _ = PKey::private_key_from_pkcs8_callback(&der, |_| {
+                let _ = PKey::private_key_from_pkcs8_callback(&der, &[KeyAlgorithm::Rsa], |_| {
                     panic!("password callback panic")
                 });
             });
@@ -686,31 +852,136 @@ mod tests {
     #[test]
     fn test_unencrypted_pkcs8() {
         let key = include_bytes!("../test/pkcs8-nocrypt.der");
-        let parsed = PKey::private_key_from_pkcs8(key).unwrap();
-        assert!(parsed.signature_capacity().is_ok());
+        let parsed = PKey::private_key_from_pkcs8(key, &[KeyAlgorithm::Rsa]).unwrap();
+        assert!(parsed.key_size_bytes().is_ok());
         assert!(parsed.bits().unwrap() > 0);
         let mut trailing = key.to_vec();
         trailing.push(0);
-        assert!(PKey::private_key_from_pkcs8(&trailing).is_err());
+        assert!(PKey::private_key_from_pkcs8(&trailing, &[KeyAlgorithm::Rsa]).is_err());
     }
 
     #[test]
     fn test_encrypted_pkcs8_passphrase() {
         let key = include_bytes!("../test/pkcs8.der");
-        PKey::private_key_from_pkcs8_passphrase(key, b"mypass").unwrap();
+        PKey::private_key_from_pkcs8_passphrase(key, b"mypass", &[KeyAlgorithm::Rsa]).unwrap();
+    }
+
+    #[test]
+    fn encrypted_pkcs8_uses_exact_algorithm_allowlist() {
+        let key = PKey::generate(KeyAlgorithm::EcP384).unwrap();
+        let password = b"binary\0password";
+        let der = key
+            .private_key_to_der_pkcs8_passphrase(Cipher::aes_128_cbc(), password)
+            .unwrap();
+        for denied in [
+            &[][..],
+            &[KeyAlgorithm::EcP256][..],
+            &[KeyAlgorithm::Rsa][..],
+        ] {
+            assert!(PKey::private_key_from_pkcs8_passphrase(&der, password, denied).is_err());
+        }
+        let allowed = [KeyAlgorithm::EcP384];
+        assert!(
+            PKey::private_key_from_pkcs8_passphrase(&der, password, &allowed)
+                .unwrap()
+                .public_eq(&key)
+        );
+        assert!(PKey::private_key_from_pkcs8_passphrase(&der, b"wrong", &allowed).is_err());
+    }
+
+    #[test]
+    fn encrypted_pkcs8_rejects_trailing_decrypted_plaintext() {
+        // PBES2/AES-128-CBC with PBKDF2-HMAC-SHA256 (2048 iterations),
+        // encrypting the existing pkcs8-nocrypt.der fixture followed by a NUL.
+        let der = include_bytes!("../test/pkcs8-trailing-plaintext.der");
+        assert!(
+            PKey::private_key_from_pkcs8_passphrase(der, b"test-framing", &[KeyAlgorithm::Rsa],)
+                .is_err()
+        );
     }
 
     #[test]
     fn test_encrypted_pkcs8_callback() {
         let mut password_queried = false;
         let key = include_bytes!("../test/pkcs8.der");
-        PKey::private_key_from_pkcs8_callback(key, |password| {
+        PKey::private_key_from_pkcs8_callback(key, &[KeyAlgorithm::Rsa], |password| {
             password_queried = true;
             password[..6].copy_from_slice(b"mypass");
             Ok(6)
         })
         .unwrap();
         assert!(password_queried);
+    }
+
+    #[test]
+    fn public_pem_framing_preserves_existing_native_output() {
+        let bad = include_bytes!("../test/spki-trailing.pem");
+        let good = include_bytes!("../test/key.pem.pub");
+        assert!(PKey::public_key_from_pem(bad).is_err());
+        let original = PKey::public_key_from_pem(good).unwrap();
+        let bio = crate::bio::MemBioSlice::new(bad).unwrap();
+        let original_ptr = original.into_ptr();
+        let mut output = original_ptr;
+        // SAFETY: the live BIO and owned output slot are passed to the
+        // native reader, which may replace the object on success.
+        let result = unsafe {
+            ffi::PEM_read_bio_PUBKEY(bio.as_ptr(), &raw mut output, None, ptr::null_mut())
+        };
+        // SAFETY: a non-null output slot owns the remaining native reference.
+        // Reclaim it even if the native implementation accepted invalid data.
+        let owner = if output.is_null() {
+            None
+        } else {
+            // SAFETY: the non-null output slot transfers one owned reference.
+            Some(unsafe { PKey::<Public>::from_ptr(output) })
+        };
+        assert!(result.is_null());
+        assert_eq!(output, original_ptr);
+        drop(owner);
+        let _ = ErrorStack::get();
+    }
+
+    #[test]
+    fn private_pem_rejects_trailing_decoded_bytes() {
+        let key = PKey::generate(KeyAlgorithm::EcP256).unwrap();
+        let password = b"fixture-password";
+        for (label, mut der) in [
+            (c"PRIVATE KEY", key.private_key_to_der_pkcs8().unwrap()),
+            (c"EC PRIVATE KEY", key.private_key_to_der().unwrap()),
+            (
+                c"ENCRYPTED PRIVATE KEY",
+                key.private_key_to_der_pkcs8_passphrase(Cipher::aes_128_cbc(), password)
+                    .unwrap(),
+            ),
+        ] {
+            for trailing in [false, true] {
+                if trailing {
+                    der.push(0);
+                }
+                let bio = crate::bio::MemBio::new().unwrap();
+                // SAFETY: the live BIO, NUL-terminated label/header and
+                // initialized DER buffer survive the synchronous PEM writer.
+                assert!(
+                    unsafe {
+                        ffi::PEM_write_bio(
+                            bio.as_ptr(),
+                            label.as_ptr(),
+                            c"".as_ptr(),
+                            der.as_ptr(),
+                            crate::try_int(der.len()).unwrap(),
+                        )
+                    } > 0
+                );
+                let parsed =
+                    PKey::private_key_from_pem_passphrase(bio.get_buf().unwrap(), password);
+                if trailing {
+                    assert!(parsed.is_err());
+                } else {
+                    assert!(parsed.unwrap().public_eq(&key));
+                }
+            }
+            crate::util::cleanse(&mut der);
+        }
     }
 
     #[test]
@@ -728,7 +999,7 @@ mod tests {
     #[test]
     fn test_public_key_from_der() {
         let key = include_bytes!("../test/key.der.pub");
-        PKey::public_key_from_der(key).unwrap();
+        PKey::public_key_from_der(key, &[KeyAlgorithm::Rsa]).unwrap();
     }
 
     #[test]
@@ -813,7 +1084,7 @@ mod tests {
 
     #[test]
     fn test_generate_x25519() {
-        let key = PKey::generate(Id::X25519).unwrap();
+        let key = PKey::generate(KeyAlgorithm::X25519).unwrap();
         assert_eq!(key.id(), Id::X25519);
 
         let mut pubkey = [0u8; 32];
@@ -822,8 +1093,8 @@ mod tests {
 
     #[test]
     fn test_generate_x25519_derivation() {
-        let alice = PKey::generate(Id::X25519).unwrap();
-        let bob = PKey::generate(Id::X25519).unwrap();
+        let alice = PKey::generate(KeyAlgorithm::X25519).unwrap();
+        let bob = PKey::generate(KeyAlgorithm::X25519).unwrap();
 
         let mut alice_deriver = Deriver::new(&alice, &bob).unwrap();
         let shared_alice = alice_deriver.derive_to_vec().unwrap();
@@ -836,7 +1107,105 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_invalid_id() {
-        assert!(PKey::generate(Id::from_raw(0)).is_err());
+    fn algorithm_scoped_key_decoding_and_raw_roundtrip() {
+        for algorithm in [KeyAlgorithm::EcP256, KeyAlgorithm::EcP384] {
+            let key = PKey::generate(algorithm).unwrap();
+            let public = key.public_key_to_der().unwrap();
+            let private = key.private_key_to_der_pkcs8().unwrap();
+            for permitted in [
+                &[algorithm][..],
+                &[KeyAlgorithm::EcP256, KeyAlgorithm::EcP384][..],
+            ] {
+                assert!(
+                    PKey::public_key_from_der(&public, permitted)
+                        .unwrap()
+                        .public_eq(&key)
+                );
+                assert!(
+                    PKey::private_key_from_pkcs8(&private, permitted)
+                        .unwrap()
+                        .public_eq(&key)
+                );
+            }
+            let wrong = if algorithm == KeyAlgorithm::EcP256 {
+                KeyAlgorithm::EcP384
+            } else {
+                KeyAlgorithm::EcP256
+            };
+            for denied in [&[][..], &[wrong][..]] {
+                assert!(PKey::public_key_from_der(&public, denied).is_err());
+                assert!(PKey::private_key_from_pkcs8(&private, denied).is_err());
+            }
+            let mut trailing = public;
+            trailing.push(0);
+            assert!(PKey::public_key_from_der(&trailing, &[algorithm]).is_err());
+        }
+
+        for algorithm in [KeyAlgorithm::Ed25519, KeyAlgorithm::X25519] {
+            let key = PKey::generate(algorithm).unwrap();
+            let mut private = [0; 32];
+            let mut public = [0; 32];
+            let imported = PKey::private_key_from_raw_bytes(
+                key.raw_private_key(&mut private).unwrap(),
+                algorithm,
+            )
+            .unwrap();
+            crate::util::cleanse(&mut private);
+            assert!(imported.public_eq(&key));
+            let imported = PKey::public_key_from_raw_bytes(
+                key.raw_public_key(&mut public).unwrap(),
+                algorithm,
+            )
+            .unwrap();
+            assert!(imported.public_eq(&key));
+            assert!(PKey::private_key_from_raw_bytes(&[], algorithm).is_err());
+        }
+    }
+
+    #[test]
+    fn restricted_rsa_pss_key_cannot_be_downgraded() {
+        let der = include_bytes!("../test/rsa-pss-sha256-spki.der");
+        assert!(PKey::public_key_from_der(der, &[KeyAlgorithm::Rsa]).is_err());
+        assert!(PKey::public_key_from_der(der, &[KeyAlgorithm::RsaPssSha384]).is_err());
+        let key = PKey::public_key_from_der(der, &[KeyAlgorithm::RsaPssSha256]).unwrap();
+        assert_eq!(key.id(), Id::RSAPSS);
+        assert!(key.rsa().is_err());
+        let copy = key.copy_public_key().unwrap();
+        assert_eq!(copy.id(), Id::RSAPSS);
+        assert!(copy.rsa().is_err());
+        assert!(copy.public_eq(&key));
+        let encoded = copy.public_key_to_der().unwrap();
+        assert!(PKey::public_key_from_der(&encoded, &[KeyAlgorithm::RsaPssSha384]).is_err());
+        assert!(
+            PKey::public_key_from_der(&encoded, &[KeyAlgorithm::RsaPssSha256])
+                .unwrap()
+                .public_eq(&key)
+        );
+    }
+
+    #[test]
+    fn post_quantum_seed_roundtrip() {
+        for algorithm in [
+            KeyAlgorithm::MlDsa44,
+            KeyAlgorithm::MlKem768,
+            KeyAlgorithm::XWing,
+        ] {
+            let key = PKey::generate(algorithm).unwrap();
+            let len = key.private_seed_len().unwrap();
+            let mut seed = crate::util::SecretBytes::zeroed(len).unwrap();
+            let imported =
+                PKey::private_key_from_seed(key.private_seed(&mut seed).unwrap(), algorithm)
+                    .unwrap();
+            assert!(imported.public_eq(&key));
+            let public = key.copy_public_key().unwrap();
+            assert!(public.public_eq(&key));
+            // SAFETY: both native keys remain live during component inspection.
+            unsafe {
+                assert_eq!(ffi::EVP_PKEY_has_public(public.as_ptr()), 1);
+                assert_eq!(ffi::EVP_PKEY_has_private(public.as_ptr()), 0);
+            }
+            assert!(PKey::private_key_from_seed(&[], algorithm).is_err());
+            assert!(key.raw_private_key_len().is_err());
+        }
     }
 }

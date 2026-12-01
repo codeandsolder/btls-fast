@@ -1,0 +1,276 @@
+diff --git a/crypto/pem/internal.h b/crypto/pem/internal.h
+index 117cfa0bf..3b679b4b0 100644
+--- a/crypto/pem/internal.h
++++ b/crypto/pem/internal.h
+@@ -16,5 +16,9 @@
+ #define OPENSSL_HEADER_CRYPTO_PEM_INTERNAL_H
+ 
++#include <limits.h>
++
+ #include <openssl/base.h>
++#include <openssl/bio.h>
++#include <openssl/err.h>
+ #include <openssl/pem.h>
+ 
+@@ -28,13 +32,52 @@ BSSL_NAMESPACE_BEGIN
+ // IMPLEMENT_PEM_rw(...) or IMPLEMENT_PEM_rw_cb(...)
+ 
+-#define IMPLEMENT_PEM_read_fp(name, type, str, asn1)                         \
+-  static void *pem_read_##name##_d2i(void **x, const unsigned char **inp,    \
+-                                     long len) {                             \
+-    return d2i_##asn1((type **)x, inp, len);                                 \
+-  }                                                                          \
+-  OPENSSL_EXPORT type *PEM_read_##name(FILE *fp, type **x,                   \
+-                                       pem_password_cb *cb, void *u) {       \
+-    return (type *)PEM_ASN1_read(pem_read_##name##_d2i, str, fp, (void **)x, \
+-                                 cb, u);                                     \
++// Decode exactly one ASN.1 object from an already decoded PEM block.
++template <typename T, typename Decode>
++T *PEM_decode_block(const uint8_t *data, size_t len, Decode decode,
++                    void (*free_object)(T *)) {
++  if (len == 0 || len > LONG_MAX) {
++    OPENSSL_PUT_ERROR(PEM, ERR_R_ASN1_LIB);
++    return nullptr;
++  }
++  const uint8_t *p = data;
++  T *ret = decode(nullptr, &p, static_cast<long>(len));
++  if (ret == nullptr || p != data + len) {
++    free_object(ret);
++    OPENSSL_PUT_ERROR(PEM, ERR_R_ASN1_LIB);
++    return nullptr;
++  }
++  return ret;
++}
++
++// Decode independently of the caller's existing object, committing only on
++// success. The BIO may contain more PEM blocks after the selected block.
++template <typename T, typename Decode>
++T *PEM_read_bio_typed(BIO *bp, T **out, const char *name,
++                     pem_password_cb *cb, void *u,
++                     Decode decode,
++                     void (*free_object)(T *)) {
++  uint8_t *data = nullptr;
++  long len;
++  if (!PEM_bytes_read_bio(&data, &len, nullptr, name, bp, cb, u)) {
++    return nullptr;
++  }
++  UniquePtr<uint8_t> owned_data(data);
++  T *ret = PEM_decode_block(data, static_cast<size_t>(len), decode, free_object);
++  if (ret != nullptr && out != nullptr) {
++    free_object(*out);
++    *out = ret;
++  }
++  return ret;
++}
++
++#define IMPLEMENT_PEM_read_fp(name, type, str, asn1) \
++  OPENSSL_EXPORT type *PEM_read_##name(FILE *fp, type **x, \
++                                      pem_password_cb *cb, void *u) { \
++    bssl::UniquePtr<BIO> bio(BIO_new_fp(fp, BIO_NOCLOSE)); \
++    if (bio == nullptr) { \
++      OPENSSL_PUT_ERROR(PEM, ERR_R_BUF_LIB); \
++      return nullptr; \
++    } \
++    return PEM_read_bio_##name(bio.get(), x, cb, u); \
+   }
+ 
+@@ -59,13 +102,8 @@ BSSL_NAMESPACE_BEGIN
+   }
+ 
+-#define IMPLEMENT_PEM_read_bio(name, type, str, asn1)                         \
+-  static void *pem_read_bio_##name##_d2i(void **x, const unsigned char **inp, \
+-                                         long len) {                          \
+-    return d2i_##asn1((type **)x, inp, len);                                  \
+-  }                                                                           \
+-  OPENSSL_EXPORT type *PEM_read_bio_##name(BIO *bp, type **x,                 \
+-                                           pem_password_cb *cb, void *u) {    \
+-    return (type *)PEM_ASN1_read_bio(pem_read_bio_##name##_d2i, str, bp,      \
+-                                     (void **)x, cb, u);                      \
++#define IMPLEMENT_PEM_read_bio(name, type, str, asn1) \
++  OPENSSL_EXPORT type *PEM_read_bio_##name(BIO *bp, type **x, \
++                                          pem_password_cb *cb, void *u) { \
++    return bssl::PEM_read_bio_typed(bp, x, str, cb, u, d2i_##asn1, type##_free); \
+   }
+ 
+diff --git a/crypto/pem/pem_info.cc b/crypto/pem/pem_info.cc
+index 271e7955b..10d4b20c7 100644
+--- a/crypto/pem/pem_info.cc
++++ b/crypto/pem/pem_info.cc
+@@ -89,5 +89,5 @@ enum parse_result_t parse_x509(X509_INFO *info, const uint8_t *data, size_t len,
+     return parse_new_entry;
+   }
+-  info->x509 = d2i_X509(nullptr, &data, len);
++  info->x509 = PEM_decode_block(data, len, d2i_X509, X509_free);
+   return info->x509 != nullptr ? parse_ok : parse_error;
+ }
+@@ -98,5 +98,5 @@ enum parse_result_t parse_x509_aux(X509_INFO *info, const uint8_t *data,
+     return parse_new_entry;
+   }
+-  info->x509 = d2i_X509_AUX(nullptr, &data, len);
++  info->x509 = PEM_decode_block(data, len, d2i_X509_AUX, X509_free);
+   return info->x509 != nullptr ? parse_ok : parse_error;
+ }
+@@ -107,5 +107,5 @@ enum parse_result_t parse_crl(X509_INFO *info, const uint8_t *data, size_t len,
+     return parse_new_entry;
+   }
+-  info->crl = d2i_X509_CRL(nullptr, &data, len);
++  info->crl = PEM_decode_block(data, len, d2i_X509_CRL, X509_CRL_free);
+   return info->crl != nullptr ? parse_ok : parse_error;
+ }
+@@ -120,5 +120,10 @@ enum parse_result_t parse_key(X509_INFO *info, const uint8_t *data, size_t len,
+     return parse_error;
+   }
+-  info->x_pkey->dec_pkey = d2i_PrivateKey(key_type, nullptr, &data, len);
++  info->x_pkey->dec_pkey = PEM_decode_block(
++      data, len,
++      [key_type](EVP_PKEY **out, const uint8_t **inp, long size) {
++        return d2i_PrivateKey(key_type, out, inp, size);
++      },
++      EVP_PKEY_free);
+   return info->x_pkey->dec_pkey != nullptr ? parse_ok : parse_error;
+ }
+diff --git a/crypto/pem/pem_pkey.cc b/crypto/pem/pem_pkey.cc
+index 836c4a9a3..ed9d743c4 100644
+--- a/crypto/pem/pem_pkey.cc
++++ b/crypto/pem/pem_pkey.cc
+@@ -27,89 +27,74 @@
+ #include <openssl/x509.h>
+ 
++#include "../evp/internal.h"
++#include "../internal.h"
++#include "internal.h"
++
+ EVP_PKEY *PEM_read_bio_PrivateKey(BIO *bp, EVP_PKEY **x, pem_password_cb *cb,
+                                   void *u) {
+   char *nm = nullptr;
+-  const unsigned char *p = nullptr;
+-  unsigned char *data = nullptr;
++  uint8_t *data = nullptr;
+   long len;
+-  EVP_PKEY *ret = nullptr;
+-
+   if (!PEM_bytes_read_bio(&data, &len, &nm, PEM_STRING_EVP_PKEY, bp, cb, u)) {
+     return nullptr;
+   }
+-  p = data;
++  bssl::UniquePtr<char> name(nm);
++  bssl::UniquePtr<uint8_t> owned_data(data);
++  if (len <= 0) {
++    OPENSSL_PUT_ERROR(PEM, ERR_R_ASN1_LIB);
++    return nullptr;
++  }
+ 
++  bssl::UniquePtr<EVP_PKEY> key;
+   if (strcmp(nm, PEM_STRING_PKCS8INF) == 0) {
+-    PKCS8_PRIV_KEY_INFO *p8inf;
+-    p8inf = d2i_PKCS8_PRIV_KEY_INFO(nullptr, &p, len);
+-    if (!p8inf) {
+-      goto p8err;
+-    }
+-    ret = EVP_PKCS82PKEY(p8inf);
+-    if (x) {
+-      if (*x) {
+-        EVP_PKEY_free((EVP_PKEY *)*x);
+-      }
+-      *x = ret;
+-    }
+-    PKCS8_PRIV_KEY_INFO_free(p8inf);
++    auto algs = bssl::GetDefaultEVPAlgorithms();
++    key.reset(EVP_PKEY_from_private_key_info(data, len, algs.data(),
++                                             algs.size()));
+   } else if (strcmp(nm, PEM_STRING_PKCS8) == 0) {
+-    PKCS8_PRIV_KEY_INFO *p8inf;
+-    X509_SIG *p8;
+-    int pass_len;
+-    char psbuf[PEM_BUFSIZE];
+-    p8 = d2i_X509_SIG(nullptr, &p, len);
+-    if (!p8) {
+-      goto p8err;
+-    }
+-
+-    pass_len = 0;
+-    if (!cb) {
++    char password[PEM_BUFSIZE];
++    bssl::Cleanup cleanup = [&] {
++      OPENSSL_cleanse(password, sizeof(password));
++    };
++    if (cb == nullptr) {
+       cb = PEM_def_callback;
+     }
+-    pass_len = cb(psbuf, PEM_BUFSIZE, /*enc=*/0, u);
+-    if (pass_len < 0) {
++    int pass_len = cb(password, sizeof(password), /*enc=*/0, u);
++    if (pass_len < 0 || static_cast<size_t>(pass_len) > sizeof(password)) {
+       OPENSSL_PUT_ERROR(PEM, PEM_R_BAD_PASSWORD_READ);
+-      X509_SIG_free(p8);
+-      goto err;
+-    }
+-    p8inf = PKCS8_decrypt(p8, psbuf, pass_len);
+-    X509_SIG_free(p8);
+-    OPENSSL_cleanse(psbuf, pass_len);
+-    if (!p8inf) {
+-      goto p8err;
++      return nullptr;
+     }
+-    ret = EVP_PKCS82PKEY(p8inf);
+-    if (x) {
+-      if (*x) {
+-        EVP_PKEY_free(*x);
+-      }
+-      *x = ret;
+-    }
+-    PKCS8_PRIV_KEY_INFO_free(p8inf);
+-  } else if (strcmp(nm, PEM_STRING_RSA) == 0) {
+-    // TODO(davidben): d2i_PrivateKey parses PKCS#8 along with the
+-    // standalone format. This and the cases below probably should not
+-    // accept PKCS#8.
+-    ret = d2i_PrivateKey(EVP_PKEY_RSA, x, &p, len);
+-  } else if (strcmp(nm, PEM_STRING_EC) == 0) {
+-    ret = d2i_PrivateKey(EVP_PKEY_EC, x, &p, len);
+-  } else if (strcmp(nm, PEM_STRING_DSA) == 0) {
+-    ret = d2i_PrivateKey(EVP_PKEY_DSA, x, &p, len);
++    auto algs = bssl::GetDefaultEVPAlgorithms();
++    key.reset(PKCS8_from_encrypted_private_key_info(
++        data, len, password, pass_len, algs.data(), algs.size()));
+   } else {
+-    // `PEM_bytes_read_bio` should not have returned a PEM type this function
+-    // does not recognized.
+-    OPENSSL_PUT_ERROR(PEM, ERR_R_INTERNAL_ERROR);
+-    goto err;
++    int type;
++    if (strcmp(nm, PEM_STRING_RSA) == 0) {
++      type = EVP_PKEY_RSA;
++    } else if (strcmp(nm, PEM_STRING_EC) == 0) {
++      type = EVP_PKEY_EC;
++    } else if (strcmp(nm, PEM_STRING_DSA) == 0) {
++      type = EVP_PKEY_DSA;
++    } else {
++      OPENSSL_PUT_ERROR(PEM, ERR_R_INTERNAL_ERROR);
++      return nullptr;
++    }
++    // Preserve native legacy key format selection, but reject trailing data.
++    key.reset(bssl::PEM_decode_block(
++        data, len,
++        [type](EVP_PKEY **out, const uint8_t **inp, long size) {
++          return d2i_PrivateKey(type, out, inp, size);
++        },
++        EVP_PKEY_free));
+   }
+ 
+-p8err:
+-  if (ret == nullptr) {
++  if (key == nullptr) {
+     OPENSSL_PUT_ERROR(PEM, ERR_R_ASN1_LIB);
++    return nullptr;
++  }
++  EVP_PKEY *ret = key.release();
++  if (x != nullptr) {
++    EVP_PKEY_free(*x);
++    *x = ret;
+   }
+-
+-err:
+-  OPENSSL_free(nm);
+-  OPENSSL_free(data);
+   return ret;
+ }

@@ -68,6 +68,18 @@ fn cert_with_extensions(extensions: &[&X509ExtensionRef]) -> X509 {
 }
 
 #[test]
+fn pem_certificate_framing_rejects_trailing_der() {
+    let bad = include_bytes!("../../../test/cert-trailing.pem");
+    let good = include_bytes!("../../../test/cert.pem");
+    assert!(X509::from_pem(bad).is_err());
+    assert!(X509::stack_from_pem(bad).is_err());
+    let mixed = [good.as_slice(), bad.as_slice()].concat();
+    assert!(X509::stack_from_pem(&mixed).is_err());
+    let two = [good.as_slice(), good.as_slice()].concat();
+    assert_eq!(X509::stack_from_pem(&two).unwrap().len(), 2);
+}
+
+#[test]
 fn test_cert_loading() {
     let cert = include_bytes!("../../../test/cert.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -644,12 +656,12 @@ fn certificate_and_request_support_configured_signers() {
         }
     }
 
-    use crate::pkey::Id;
+    use crate::pkey::KeyAlgorithm;
     use crate::rsa::Padding;
     use crate::sign::RsaPssSaltlen;
 
     let rsa = pkey();
-    let ed25519 = PKey::generate(Id::ED25519).unwrap();
+    let ed25519 = PKey::generate(KeyAlgorithm::Ed25519).unwrap();
     let mut name = X509Name::builder().unwrap();
     name.append_entry_by_nid(Nid::COMMONNAME, "signing test")
         .unwrap();
