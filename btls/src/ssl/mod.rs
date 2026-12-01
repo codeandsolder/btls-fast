@@ -1742,23 +1742,24 @@ impl SslContextBuilder {
         }
     }
 
-    /// Sets the protocols to sent to the server for Application Layer Protocol Negotiation (ALPN).
+    /// Sets the protocols offered for Application Layer Protocol Negotiation (ALPN).
     ///
     /// The input must be in ALPN "wire format". It consists of a sequence of supported protocol
     /// names prefixed by their byte length. For example, the protocol list consisting of `spdy/1`
     /// and `http/1.1` is encoded as `b"\x06spdy/1\x08http/1.1"`. The protocols are ordered by
-    /// preference.
+    /// preference. An empty list disables ALPN.
+    ///
+    /// # Errors
+    /// Malformed or oversized protocol lists, or native allocation failure.
+    /// On failure, the previous configuration is preserved.
     #[corresponds(SSL_CTX_set_alpn_protos)]
     pub fn set_alpn_protos(&mut self, protocols: &[u8]) -> Result<(), ErrorStack> {
-        // SAFETY: The ALPN wire-format bytes are borrowed for the duration of the
-        // native call. Its length is checked before narrowing to a native integer.
+        // SAFETY: the live context and readable protocol bytes stay borrowed
+        // for the native setter, which validates and copies the full slice.
         unsafe {
-            let r = ffi::SSL_CTX_set_alpn_protos(
-                self.as_ptr(),
-                protocols.as_ptr(),
-                try_int(protocols.len())?,
-            );
-            // fun fact, SSL_CTX_set_alpn_protos has a reversed return code D:
+            let r =
+                ffi::SSL_CTX_set_alpn_protos(self.as_ptr(), protocols.as_ptr(), protocols.len());
+            // Native ALPN setters use zero for success.
             if r == 0 {
                 Ok(())
             } else {
@@ -3963,20 +3964,18 @@ impl SslRef {
         Ok(())
     }
 
-    /// Like [`SslContextBuilder::set_alpn_protos`].
+    /// Like [`SslContextBuilder::set_alpn_protos`] for this connection.
     ///
-    /// [`SslContextBuilder::set_alpn_protos`]: struct.SslContextBuilder.html#method.set_alpn_protos
+    /// # Errors
+    /// Invalid protocol lists, native allocation failure, or discarded
+    /// handshake configuration. The previous list is preserved on failure.
     #[corresponds(SSL_set_alpn_protos)]
     pub fn set_alpn_protos(&mut self, protocols: &[u8]) -> Result<(), ErrorStack> {
-        // SAFETY: The native setter borrows the wire-format ALPN bytes
-        // only for this synchronous call; the length is checked before conversion.
+        // SAFETY: the live connection and readable protocol bytes stay borrowed
+        // for the native setter, which validates and copies the full slice.
         unsafe {
-            let r = ffi::SSL_set_alpn_protos(
-                self.as_ptr(),
-                protocols.as_ptr(),
-                try_int(protocols.len())?,
-            );
-            // fun fact, SSL_set_alpn_protos has a reversed return code D:
+            let r = ffi::SSL_set_alpn_protos(self.as_ptr(), protocols.as_ptr(), protocols.len());
+            // Native ALPN setters use zero for success.
             if r == 0 {
                 Ok(())
             } else {
@@ -4109,6 +4108,10 @@ impl SslRef {
     /// Sets the host name to be sent to the server for Server Name Indication (SNI).
     ///
     /// It has no effect for a server-side connection.
+    ///
+    /// # Errors
+    /// The hostname is empty, oversized, contains NUL, or allocation fails.
+    /// A failed replacement preserves the previous hostname.
     #[corresponds(SSL_set_tlsext_host_name)]
     pub fn set_hostname(&mut self, hostname: &str) -> Result<(), ErrorStack> {
         let cstr = CString::new(hostname).map_err(ErrorStack::internal_error)?;
@@ -5306,6 +5309,10 @@ impl SslRef {
     /// `proto` must also be configured for ALPN. A server may instead call this from its ALPN
     /// select callback, for the selected protocol only. The peer's value is available with
     /// [`Self::peer_application_settings`].
+    ///
+    /// # Errors
+    /// Empty, oversized or duplicate protocol names, oversized settings or
+    /// protocol lists, discarded handshake configuration, or allocation failure.
     #[corresponds(SSL_add_application_settings)]
     pub fn add_application_settings(
         &mut self,
