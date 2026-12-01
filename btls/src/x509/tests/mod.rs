@@ -811,6 +811,7 @@ fn test_verify_cert() {
     context.reset_with_context_data(store, cert, chain).unwrap();
     assert!(context.verify_cert().unwrap());
     assert!(context.verify_cert().is_err());
+    assert!(context.verify_param_mut().is_none());
     assert!(
         context
             .set_verify_param(X509VerifyParam::new().unwrap())

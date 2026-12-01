@@ -321,9 +321,13 @@ impl X509StoreContextRef {
         }
     }
 
-    /// Returns a mutable reference to the X509 verification configuration.
+    /// Returns mutable verification configuration before verification begins.
+    ///
+    /// Once the chain is being built, callbacks may inspect but not mutate
+    /// the verification policy. Returns None for an uninitialized or used context.
     #[corresponds(X509_STORE_CTX_get0_param)]
     pub fn verify_param_mut(&mut self) -> Option<&mut X509VerifyParamRef> {
+        self.require_fresh_verification().ok()?;
         // SAFETY: the parameter, if initialized, is uniquely borrowed
         // through this exclusive context reference.
         let ptr = unsafe { ffi::X509_STORE_CTX_get0_param(self.as_ptr()) };
