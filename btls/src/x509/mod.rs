@@ -1030,9 +1030,10 @@ unsafe impl Stackable for X509 {
 pub struct X509v3Context<'a>(ffi::X509V3_CTX, PhantomData<(&'a X509Ref, &'a ConfRef)>);
 
 impl X509v3Context<'_> {
+    /// Borrows the native extension context.
     #[must_use = "Use the returned native representation when crossing the native API boundary."]
-    pub const fn as_ptr(&self) -> *mut ffi::X509V3_CTX {
-        std::ptr::addr_of!(self.0).cast_mut()
+    pub const fn as_ptr(&self) -> *const ffi::X509V3_CTX {
+        &raw const self.0
     }
 }
 
@@ -1049,37 +1050,32 @@ unsafe impl Stackable for X509Extension {
     type StackType = ffi::stack_st_X509_EXTENSION;
 }
 
-// Native extension constructors synchronously consume their context. Keep the
-// fallback native context on this stack and return only an owned extension so
-// neither the fallback nor a borrowed caller context can escape.
+// BoringSSL consumes the configuration through two native parameters. Use
+// one effective database for both, preserving the caller's original context.
 fn with_extension_context(
     conf: Option<&ConfRef>,
     context: Option<&X509v3Context<'_>>,
-    build: impl FnOnce(*mut ffi::CONF, *mut ffi::X509V3_CTX) -> Result<X509Extension, ErrorStack>,
+    build: impl FnOnce(*const ffi::CONF, *const ffi::X509V3_CTX) -> Result<X509Extension, ErrorStack>,
 ) -> Result<X509Extension, ErrorStack> {
-    // SAFETY: BoringSSL initializes the zeroed fallback context when needed;
-    // both native context variants remain live until build returns.
-    unsafe {
-        let mut fallback: ffi::X509V3_CTX = mem::zeroed();
-        let native_context = context.map_or_else(
-            || {
-                ffi::X509V3_set_ctx(
-                    &raw mut fallback,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    0,
-                );
-                &raw mut fallback
-            },
-            X509v3Context::as_ptr,
-        );
-        build(
-            conf.map_or(ptr::null_mut(), ConfRef::as_ptr),
-            native_context,
-        )
+    let explicit = conf.map_or(ptr::null(), |conf| conf.as_ptr().cast_const());
+    let Some(context) = context else {
+        // Native initializes its own temporary context, including its database.
+        return build(explicit, ptr::null());
+    };
+    let inherited = context.0.db;
+    if !explicit.is_null() && !inherited.is_null() && explicit != inherited {
+        return Err(ErrorStack::internal_error_str(
+            "conflicting extension configuration databases",
+        ));
     }
+    if explicit.is_null() || explicit == inherited {
+        return build(inherited, context.as_ptr());
+    }
+    let mut scoped = context.0;
+    // SAFETY: the initialized native context is a local copy. Its borrowed
+    // certificate objects and the explicit configuration outlive this call.
+    unsafe { ffi::X509V3_set_nconf(&raw mut scoped, explicit) };
+    build(explicit, &raw const scoped)
 }
 
 impl X509Extension {
@@ -1089,14 +1085,18 @@ impl X509Extension {
     /// Some extension types, such as `subjectAlternativeName`, require an `X509v3Context` to be
     /// provided.
     ///
-    /// DO NOT CALL THIS WITH UNTRUSTED `value`: `value` is an OpenSSL
-    /// mini-language that can read arbitrary files.
+    /// Do not use untrusted extension values. The native legacy mini-language
+    /// can reference context data and expand inputs into large outputs.
+    ///
+    /// The explicit configuration and the context's configuration must be the
+    /// same database when both are provided. Either may supply the database.
     ///
     /// See the extension module for builder types which will construct certain common extensions.
     ///
     /// # Errors
     ///
-    /// The name or value contains NUL, or native extension parsing fails.
+    /// The name or value contains NUL, the configuration databases conflict,
+    /// or native extension parsing fails.
     pub fn new(
         conf: Option<&ConfRef>,
         context: Option<&X509v3Context>,
@@ -1113,8 +1113,8 @@ impl X509Extension {
                 cvt_p(ffi::X509V3_EXT_nconf(
                     native_conf,
                     native_context,
-                    name.as_ptr().cast_mut(),
-                    value.as_ptr().cast_mut(),
+                    name.as_ptr(),
+                    value.as_ptr(),
                 ))
                 .map(|p| Self::from_ptr(p))
             }
@@ -1127,14 +1127,18 @@ impl X509Extension {
     /// Some extension types, such as `nid::SUBJECT_ALTERNATIVE_NAME`, require an `X509v3Context` to
     /// be provided.
     ///
-    /// DO NOT CALL THIS WITH UNTRUSTED `value`: `value` is an OpenSSL
-    /// mini-language that can read arbitrary files.
+    /// Do not use untrusted extension values. The native legacy mini-language
+    /// can reference context data and expand inputs into large outputs.
+    ///
+    /// The explicit configuration and the context's configuration must be the
+    /// same database when both are provided. Either may supply the database.
     ///
     /// See the extension module for builder types which will construct certain common extensions.
     ///
     /// # Errors
     ///
-    /// The value contains NUL, or native extension parsing fails.
+    /// The value contains NUL, the configuration databases conflict, or
+    /// native extension parsing fails.
     pub fn new_nid(
         conf: Option<&ConfRef>,
         context: Option<&X509v3Context>,
@@ -1151,7 +1155,7 @@ impl X509Extension {
                     native_conf,
                     native_context,
                     name.as_raw(),
-                    value.as_ptr().cast_mut(),
+                    value.as_ptr(),
                 ))
                 .map(|p| Self::from_ptr(p))
             }

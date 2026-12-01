@@ -400,6 +400,57 @@ fn extension_by_name_and_nid_use_the_same_scoped_context() {
 }
 
 #[test]
+fn extension_configuration_uses_one_database_for_all_native_lookups() {
+    use crate::conf::Conf;
+
+    let conf = Conf::from_bytes(
+        b"[names]\nDNS.1=example.com\ndirName.1=directory\n[directory]\nCN=Nested name\n",
+    )
+    .unwrap();
+    let other = Conf::from_bytes(b"[names]\nDNS.1=other.example\n").unwrap();
+    let builder = X509::builder().unwrap();
+    let empty_context = builder.x509v3_context(None, None);
+    let bound_context = builder.x509v3_context(None, Some(&conf));
+    let value = "@names";
+    let expected = X509Extension::new(Some(&conf), None, "subjectAltName", value)
+        .unwrap()
+        .to_der()
+        .unwrap();
+    for (database, context) in [
+        (Some(&*conf), Some(&empty_context)),
+        (None, Some(&bound_context)),
+        (Some(&*conf), Some(&bound_context)),
+    ] {
+        let named = X509Extension::new(database, context, "subjectAltName", value).unwrap();
+        let numbered =
+            X509Extension::new_nid(database, context, Nid::SUBJECT_ALT_NAME, value).unwrap();
+        assert_eq!(named.to_der().unwrap(), expected);
+        assert_eq!(numbered.to_der().unwrap(), expected);
+    }
+    // A direct config reference and a nested directory reference must both
+    // resolve; use the typed DER output to verify the nested value is present.
+    assert!(
+        expected
+            .windows(b"Nested name".len())
+            .any(|part| part == b"Nested name")
+    );
+    assert!(
+        X509Extension::new(Some(&other), Some(&bound_context), "subjectAltName", value).is_err()
+    );
+    assert!(
+        X509Extension::new_nid(
+            Some(&other),
+            Some(&bound_context),
+            Nid::SUBJECT_ALT_NAME,
+            value
+        )
+        .is_err()
+    );
+    // The borrowed unconfigured context was not modified by the previous call.
+    assert!(X509Extension::new(None, Some(&empty_context), "subjectAltName", value).is_err());
+}
+
+#[test]
 fn x509_extension_to_der() {
     let builder = X509::builder().unwrap();
 
