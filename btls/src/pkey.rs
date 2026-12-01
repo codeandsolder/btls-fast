@@ -497,7 +497,57 @@ impl<T> Clone for PKey<T> {
     }
 }
 
+type NativeDerDecoder = unsafe extern "C" fn(
+    *const u8,
+    usize,
+    *const *const ffi::EVP_PKEY_ALG,
+    usize,
+) -> *mut ffi::EVP_PKEY;
+
+type NativeRawDecoder =
+    unsafe extern "C" fn(*const ffi::EVP_PKEY_ALG, *const u8, usize) -> *mut ffi::EVP_PKEY;
+
 impl<T> PKey<T> {
+    /// # Safety
+    /// The decoder must return a newly owned key with components matching
+    /// the marker T, or null; it must not retain its input pointers.
+    unsafe fn decode_der(
+        der: &[u8],
+        algorithms: &[KeyAlgorithm],
+        decode: NativeDerDecoder,
+    ) -> Result<Self, ErrorStack> {
+        ffi::init();
+        let algorithms = KeyAlgorithm::native_list(algorithms)?;
+        // SAFETY: the decoder contract is supplied by the caller. The full
+        // input and descriptor array are live and readable for this call.
+        unsafe {
+            cvt_p(decode(
+                der.as_ptr(),
+                der.len(),
+                algorithms.as_ptr(),
+                algorithms.len(),
+            ))
+            .map(|key| Self::from_ptr(key))
+        }
+    }
+
+    /// # Safety
+    /// The decoder must return a newly owned key with components matching
+    /// the marker T, or null; it must not retain its input pointers.
+    unsafe fn decode_raw(
+        bytes: &[u8],
+        algorithm: KeyAlgorithm,
+        decode: NativeRawDecoder,
+    ) -> Result<Self, ErrorStack> {
+        ffi::init();
+        // SAFETY: the decoder contract is supplied by the caller. The
+        // descriptor is process-lifetime and the input is live and readable.
+        unsafe {
+            cvt_p(decode(algorithm.native(), bytes.as_ptr(), bytes.len()))
+                .map(|key| Self::from_ptr(key))
+        }
+    }
+
     /// Creates a new `PKey` containing an RSA key.
     #[corresponds(EVP_PKEY_assign_RSA)]
     pub fn from_rsa(rsa: Rsa<T>) -> Result<Self, ErrorStack> {
@@ -563,17 +613,8 @@ impl PKey<Private> {
         bytes: &[u8],
         algorithm: KeyAlgorithm,
     ) -> Result<Self, ErrorStack> {
-        ffi::init();
-        // SAFETY: the native descriptor is process-lifetime, and the input
-        // bytes remain readable until the native import completes.
-        unsafe {
-            cvt_p(ffi::EVP_PKEY_from_raw_private_key(
-                algorithm.native(),
-                bytes.as_ptr(),
-                bytes.len(),
-            ))
-            .map(|key| Self::from_ptr(key))
-        }
+        // SAFETY: this native import returns an owned private key.
+        unsafe { Self::decode_raw(bytes, algorithm, ffi::EVP_PKEY_from_raw_private_key) }
     }
 
     /// Imports a private key from its algorithm-defined seed representation.
@@ -582,17 +623,8 @@ impl PKey<Private> {
     /// Unsupported seed format, invalid seed length, or native allocation failure.
     #[corresponds(EVP_PKEY_from_private_seed)]
     pub fn private_key_from_seed(seed: &[u8], algorithm: KeyAlgorithm) -> Result<Self, ErrorStack> {
-        ffi::init();
-        // SAFETY: the native descriptor is process-lifetime, and the input
-        // seed remains readable until the native import completes.
-        unsafe {
-            cvt_p(ffi::EVP_PKEY_from_private_seed(
-                algorithm.native(),
-                seed.as_ptr(),
-                seed.len(),
-            ))
-            .map(|key| Self::from_ptr(key))
-        }
+        // SAFETY: this native import returns an owned private key.
+        unsafe { Self::decode_raw(seed, algorithm, ffi::EVP_PKEY_from_private_seed) }
     }
 
     private_key_from_pem! {
@@ -639,19 +671,8 @@ impl PKey<Private> {
         der: &[u8],
         algorithms: &[KeyAlgorithm],
     ) -> Result<Self, ErrorStack> {
-        ffi::init();
-        let algorithms = KeyAlgorithm::native_list(algorithms)?;
-        // SAFETY: the full input and descriptor array are live and readable;
-        // every descriptor is immutable and valid for the process lifetime.
-        unsafe {
-            cvt_p(ffi::EVP_PKEY_from_private_key_info(
-                der.as_ptr(),
-                der.len(),
-                algorithms.as_ptr(),
-                algorithms.len(),
-            ))
-            .map(|key| Self::from_ptr(key))
-        }
+        // SAFETY: the native PrivateKeyInfo decoder returns an owned private key.
+        unsafe { Self::decode_der(der, algorithms, ffi::EVP_PKEY_from_private_key_info) }
     }
 
     /// Deserializes an encrypted DER-formatted PKCS#8 private key using a password callback.
@@ -718,17 +739,8 @@ impl PKey<Public> {
         bytes: &[u8],
         algorithm: KeyAlgorithm,
     ) -> Result<Self, ErrorStack> {
-        ffi::init();
-        // SAFETY: the immutable byte slice is readable for its entire length;
-        // the native call returns an owned EVP_PKEY or null.
-        unsafe {
-            cvt_p(ffi::EVP_PKEY_from_raw_public_key(
-                algorithm.native(),
-                bytes.as_ptr(),
-                bytes.len(),
-            ))
-            .map(|key| Self::from_ptr(key))
-        }
+        // SAFETY: this native import returns an owned public-only key.
+        unsafe { Self::decode_raw(bytes, algorithm, ffi::EVP_PKEY_from_raw_public_key) }
     }
 
     from_pem! {
@@ -755,19 +767,8 @@ impl PKey<Public> {
         der: &[u8],
         algorithms: &[KeyAlgorithm],
     ) -> Result<Self, ErrorStack> {
-        ffi::init();
-        let algorithms = KeyAlgorithm::native_list(algorithms)?;
-        // SAFETY: the full input and descriptor array are live and readable;
-        // every descriptor is immutable and valid for the process lifetime.
-        unsafe {
-            cvt_p(ffi::EVP_PKEY_from_subject_public_key_info(
-                der.as_ptr(),
-                der.len(),
-                algorithms.as_ptr(),
-                algorithms.len(),
-            ))
-            .map(|key| Self::from_ptr(key))
-        }
+        // SAFETY: the native SubjectPublicKeyInfo decoder returns an owned public-only key.
+        unsafe { Self::decode_der(der, algorithms, ffi::EVP_PKEY_from_subject_public_key_info) }
     }
 }
 
@@ -1056,7 +1057,13 @@ mod tests {
         assert_eq!(copy.id(), Id::RSAPSS);
         assert!(copy.rsa().is_err());
         assert!(copy.public_eq(&key));
-        assert_eq!(copy.public_key_to_der().unwrap(), der);
+        let encoded = copy.public_key_to_der().unwrap();
+        assert!(PKey::public_key_from_der(&encoded, &[KeyAlgorithm::RsaPssSha384]).is_err());
+        assert!(
+            PKey::public_key_from_der(&encoded, &[KeyAlgorithm::RsaPssSha256])
+                .unwrap()
+                .public_eq(&key)
+        );
     }
 
     #[test]
