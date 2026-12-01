@@ -942,6 +942,49 @@ mod tests {
     }
 
     #[test]
+    fn private_pem_rejects_trailing_decoded_bytes() {
+        let key = PKey::generate(KeyAlgorithm::EcP256).unwrap();
+        let password = b"fixture-password";
+        for (label, mut der) in [
+            (c"PRIVATE KEY", key.private_key_to_der_pkcs8().unwrap()),
+            (c"EC PRIVATE KEY", key.private_key_to_der().unwrap()),
+            (
+                c"ENCRYPTED PRIVATE KEY",
+                key.private_key_to_der_pkcs8_passphrase(Cipher::aes_128_cbc(), password)
+                    .unwrap(),
+            ),
+        ] {
+            for trailing in [false, true] {
+                if trailing {
+                    der.push(0);
+                }
+                let bio = crate::bio::MemBio::new().unwrap();
+                // SAFETY: the live BIO, NUL-terminated label/header and
+                // initialized DER buffer survive the synchronous PEM writer.
+                assert!(
+                    unsafe {
+                        ffi::PEM_write_bio(
+                            bio.as_ptr(),
+                            label.as_ptr(),
+                            c"".as_ptr(),
+                            der.as_ptr(),
+                            crate::try_int(der.len()).unwrap(),
+                        )
+                    } > 0
+                );
+                let parsed =
+                    PKey::private_key_from_pem_passphrase(bio.get_buf().unwrap(), password);
+                if trailing {
+                    assert!(parsed.is_err());
+                } else {
+                    assert!(parsed.unwrap().public_eq(&key));
+                }
+            }
+            crate::util::cleanse(&mut der);
+        }
+    }
+
+    #[test]
     fn test_private_key_from_pem() {
         let key = include_bytes!("../test/key.pem");
         PKey::private_key_from_pem(key).unwrap();
