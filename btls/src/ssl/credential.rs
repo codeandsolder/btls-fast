@@ -203,9 +203,18 @@ impl SslCredentialBuilder {
         }
     }
 
-    #[must_use = "The returned owned value is the result of consuming the original owner."]
-    pub fn build(self) -> SslCredential {
-        self.0
+    /// Publishes a complete credential, transferring ownership from the builder.
+    ///
+    /// # Errors
+    /// The credential is missing a public key, private key or private-key
+    /// method, or another required component.
+    pub fn build(self) -> Result<SslCredential, ErrorStack> {
+        // SAFETY: the live, exclusively owned native credential is inspected
+        // before publication. No mutable native reference escapes the builder.
+        if unsafe { ffi::SSL_CREDENTIAL_is_complete(self.0.as_ptr()) } != 1 {
+            return Err(ErrorStack::internal_error_str("incomplete TLS credential"));
+        }
+        Ok(self.0)
     }
 }
 
@@ -229,6 +238,31 @@ mod tests {
 
     fn spki_from_pkey(pkey: &PKey<Private>) -> Vec<u8> {
         pkey.public_key_to_der().unwrap()
+    }
+
+    #[test]
+    fn credential_publication_requires_all_components() {
+        let key = generate_key();
+        assert!(
+            SslCredential::new_raw_public_key()
+                .unwrap()
+                .build()
+                .is_err()
+        );
+
+        let mut private_only = SslCredential::new_raw_public_key().unwrap();
+        private_only.set_private_key(&key).unwrap();
+        assert!(private_only.build().is_err());
+
+        let spki = spki_from_pkey(&key);
+        let mut public_only = SslCredential::new_raw_public_key().unwrap();
+        public_only.set_spki_bytes(Some(&spki)).unwrap();
+        assert!(public_only.build().is_err());
+
+        let mut complete = SslCredential::new_raw_public_key().unwrap();
+        complete.set_private_key(&key).unwrap();
+        complete.set_spki_bytes(None).unwrap();
+        assert!(complete.build().is_ok());
     }
 
     #[test]

@@ -1,0 +1,131 @@
+diff --git a/ssl/ssl_credential.cc b/ssl/ssl_credential.cc
+--- a/ssl/ssl_credential.cc
++++ b/ssl/ssl_credential.cc
+@@ -836,4 +836,7 @@
+     return 0;
+   }
++  std::optional<Array<uint8_t>> anchor_id;
++  Vector<Array<uint8_t>> group_patterns;
++  bool must_match_issuer = false;
+   std::optional<uint16_t> last_type;
+   while (CBS_len(&list) != 0) {
+@@ -853,8 +856,10 @@
+       case 0:  // trust_anchor_id
+         // See draft-ietf-tls-trust-anchor-ids-06, Section 7.1.
+-        // `SSL_CREDENTIAL_set1_trust_anchor_id` will check that `data` is
+-        // valid.
+-        if (!SSL_CREDENTIAL_set1_trust_anchor_id(cred_impl, CBS_data(&data),
+-                                                 CBS_len(&data))) {
++        if (!ssl_is_valid_trust_anchor_id(data)) {
++          OPENSSL_PUT_ERROR(SSL, SSL_R_INVALID_TRUST_ANCHOR_ID);
++          return 0;
++        }
++        anchor_id.emplace();
++        if (!anchor_id->CopyFrom(data)) {
+           return 0;
+         }
+@@ -874,6 +879,7 @@
+             return 0;
+           }
+-          if (!SSL_CREDENTIAL_add1_trust_anchor_group(
+-                  cred_impl, CBS_data(&pattern), CBS_len(&pattern))) {
++          Array<uint8_t> copy;
++          if (!copy.CopyFrom(pattern) ||
++              !group_patterns.Push(std::move(copy))) {
+             return 0;
+           }
+@@ -887,5 +893,5 @@
+           return 0;
+         }
+-        SSL_CREDENTIAL_set_must_match_issuer(cred_impl, 1);
++        must_match_issuer = true;
+         break;
+       }
+@@ -893,4 +899,18 @@
+         break;
+     }
++  }
++
++  // AppendMove can allocate, so commit it first. All remaining updates
++  // are non-failing moves or scalar assignments. Unspecified properties
++  // retain their previous values and group patterns are appended.
++  if (!group_patterns.empty() &&
++      !cred_impl->trust_anchor_group_patterns.AppendMove(group_patterns)) {
++    return 0;
++  }
++  if (anchor_id.has_value()) {
++    cred_impl->trust_anchor_id = std::move(*anchor_id);
++  }
++  if (must_match_issuer) {
++    cred_impl->must_match_issuer = true;
+   }
+ 
+diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
+--- a/include/openssl/ssl.h
++++ b/include/openssl/ssl.h
+@@ -891,4 +891,5 @@
+ // `certificate_property_list` does not parse correctly, or if any recognized
+ // properties from `certificate_property_list` cannot be applied to `cred`.
++// On failure, the credential is unchanged.
+ //
+ // CertificatePropertyList is an extensible structure which allows serving
+diff --git a/ssl/ssl_test.cc b/ssl/ssl_test.cc
+--- a/ssl/ssl_test.cc
++++ b/ssl/ssl_test.cc
+@@ -6010,4 +6010,56 @@
+ }
+ 
++TEST(SSLTest, CredentialCertPropertiesAreTransactional) {
++  bssl::UniquePtr<SSL_CREDENTIAL> cred(SSL_CREDENTIAL_new_x509());
++  ASSERT_TRUE(cred);
++  static const uint8_t kOriginalId[] = {0x01};
++  ASSERT_TRUE(SSL_CREDENTIAL_set1_trust_anchor_id(
++      cred.get(), kOriginalId, sizeof(kOriginalId)));
++  static const uint8_t kOriginalPattern[] = {0x02};
++  ASSERT_TRUE(SSL_CREDENTIAL_add1_trust_anchor_group(
++      cred.get(), kOriginalPattern, sizeof(kOriginalPattern)));
++  const auto *impl = FromOpaque(cred.get());
++  ASSERT_FALSE(impl->must_match_issuer);
++
++  // The first three properties are valid, followed by a truncated unknown
++  // property. None of the preceding updates may take effect.
++  static const uint8_t kInvalid[] = {
++      0x00, 0x14,
++      0x00, 0x00, 0x00, 0x01, 0x03,
++      0x00, 0x01, 0x00, 0x04, 0x00, 0x02, 0x01, 0x04,
++      0x00, 0x02, 0x00, 0x00,
++      0x00, 0x03, 0x00,
++  };
++  bssl::UniquePtr<CRYPTO_BUFFER> invalid(
++      CRYPTO_BUFFER_new(kInvalid, sizeof(kInvalid), nullptr));
++  ASSERT_TRUE(invalid);
++  EXPECT_FALSE(
++      SSL_CREDENTIAL_set1_certificate_properties(cred.get(), invalid.get()));
++  ERR_clear_error();
++  EXPECT_EQ(Bytes(kOriginalId), Bytes(impl->trust_anchor_id));
++  ASSERT_EQ(1u, impl->trust_anchor_group_patterns.size());
++  EXPECT_EQ(Bytes(kOriginalPattern), Bytes(impl->trust_anchor_group_patterns[0]));
++  EXPECT_FALSE(impl->must_match_issuer);
++
++  static const uint8_t kValid[] = {
++      0x00, 0x11,
++      0x00, 0x00, 0x00, 0x01, 0x03,
++      0x00, 0x01, 0x00, 0x04, 0x00, 0x02, 0x01, 0x04,
++      0x00, 0x02, 0x00, 0x00,
++  };
++  bssl::UniquePtr<CRYPTO_BUFFER> valid(
++      CRYPTO_BUFFER_new(kValid, sizeof(kValid), nullptr));
++  ASSERT_TRUE(valid);
++  ASSERT_TRUE(
++      SSL_CREDENTIAL_set1_certificate_properties(cred.get(), valid.get()));
++  static const uint8_t kNewId[] = {0x03};
++  static const uint8_t kNewPattern[] = {0x04};
++  EXPECT_EQ(Bytes(kNewId), Bytes(impl->trust_anchor_id));
++  ASSERT_EQ(2u, impl->trust_anchor_group_patterns.size());
++  EXPECT_EQ(Bytes(kOriginalPattern), Bytes(impl->trust_anchor_group_patterns[0]));
++  EXPECT_EQ(Bytes(kNewPattern), Bytes(impl->trust_anchor_group_patterns[1]));
++  EXPECT_TRUE(impl->must_match_issuer);
++}
++
+ TEST(SSLTest, SetChainAndKeyCtx) {
+   bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_with_buffers_method()));
