@@ -629,7 +629,7 @@ mod tests {
         ] {
             let name = GeneralName::new_ip(address).unwrap();
             assert_eq!(name.ip_address(), Some(address));
-            assert_eq!(format!("{:?}", &*name), address.to_string());
+            assert_eq!(format!("{:?}", *name), address.to_string());
             assert!(SubjectAlternativeName::new().ip(address).build().is_ok());
         }
         let malformed =

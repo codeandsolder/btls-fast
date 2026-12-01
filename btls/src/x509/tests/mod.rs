@@ -14,7 +14,9 @@ use crate::x509::extension::{
 };
 use crate::x509::store::X509StoreBuilder;
 use crate::x509::verify::X509CheckFlags;
-use crate::x509::{X509, X509Extension, X509Name, X509Req, X509StoreContext};
+use crate::x509::{
+    X509, X509Extension, X509ExtensionRef, X509Name, X509Ref, X509Req, X509StoreContext,
+};
 const TEST_CERT_DIGEST: &str = "585e3a58acfd3b4e5e2825659407244ddd93539c";
 
 mod trusted_first;
@@ -25,6 +27,11 @@ fn pkey() -> PKey<Private> {
 }
 
 fn cert_with_dns_name(dns_name: &str) -> X509 {
+    let extension = SubjectAlternativeName::new().dns(dns_name).build().unwrap();
+    cert_with_extensions(&[&extension])
+}
+
+fn cert_with_extensions(extensions: &[&X509ExtensionRef]) -> X509 {
     let key = PKey::from_ec_key(
         crate::ec::EcKey::generate(
             &crate::ec::EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap(),
@@ -50,8 +57,9 @@ fn cert_with_dns_name(dns_name: &str) -> X509 {
     builder
         .set_not_after(&Asn1Time::days_from_now(1).unwrap())
         .unwrap();
-    let subject_alternative_name = SubjectAlternativeName::new().dns(dns_name).build().unwrap();
-    builder.append_extension(&subject_alternative_name).unwrap();
+    for extension in extensions {
+        builder.append_extension(extension).unwrap();
+    }
     builder
         .sign(Signer::new_oneshot(MessageDigest::sha256(), &key).unwrap())
         .unwrap()
@@ -172,7 +180,7 @@ fn test_subject_alt_name() {
     let cert = include_bytes!("../../../test/alt_name_cert.pem");
     let cert = X509::from_pem(cert).unwrap();
 
-    let subject_alt_names = cert.subject_alt_names().unwrap();
+    let subject_alt_names = cert.subject_alt_names().unwrap().unwrap();
     assert_eq!(5, subject_alt_names.len());
     assert_eq!(Some("example.com"), subject_alt_names[0].dnsname());
     assert_eq!(
@@ -188,11 +196,65 @@ fn test_subject_alt_name() {
 }
 
 #[test]
+fn alternative_name_inspection_distinguishes_absence_and_invalid_extensions() {
+    let absent = cert_with_extensions(&[]);
+    assert!(absent.subject_alt_names().unwrap().is_none());
+    assert!(absent.issuer_alt_names().unwrap().is_none());
+
+    for (nid, inspect) in [
+        (
+            Nid::SUBJECT_ALT_NAME,
+            X509Ref::subject_alt_names as fn(&X509Ref) -> _,
+        ),
+        (
+            Nid::ISSUER_ALT_NAME,
+            X509Ref::issuer_alt_names as fn(&X509Ref) -> _,
+        ),
+    ] {
+        let valid = X509Extension::new_nid(None, None, nid, "DNS:example.com").unwrap();
+        let cert = cert_with_extensions(&[&valid]);
+        assert_eq!(
+            inspect(&cert).unwrap().unwrap()[0].dnsname(),
+            Some("example.com")
+        );
+        let duplicate = cert_with_extensions(&[&valid, &valid]);
+        assert!(inspect(&duplicate).is_err());
+        for malformed in [
+            "DER:01:01:FF",             // wrong ASN.1 type
+            "DER:30:00",                // empty GeneralNames
+            "DER:30:03:82:01:FF",       // invalid IA5 byte
+            "DER:30:03:82:01:00",       // embedded NUL
+            "DER:30:05:87:03:01:02:03", // invalid IP width
+            "DER:30:03:82:01:61:00",    // trailing bytes
+        ] {
+            let extension = X509Extension::new_nid(None, None, nid, malformed).unwrap();
+            let cert = cert_with_extensions(&[&extension]);
+            assert!(inspect(&cert).is_err(), "{malformed}");
+        }
+    }
+}
+
+#[test]
+fn key_identifier_inspection_reports_cached_extension_failure() {
+    let absent = cert_with_extensions(&[]);
+    assert!(absent.subject_key_id().unwrap().is_none());
+    assert!(absent.authority_key_id().unwrap().is_none());
+    for nid in [Nid::SUBJECT_KEY_IDENTIFIER, Nid::AUTHORITY_KEY_IDENTIFIER] {
+        let malformed = X509Extension::new_nid(None, None, nid, "DER:01:01:FF").unwrap();
+        let cert = cert_with_extensions(&[&malformed]);
+        for _ in 0..2 {
+            assert!(!cert.subject_key_id().unwrap_err().errors().is_empty());
+            assert!(!cert.authority_key_id().unwrap_err().errors().is_empty());
+        }
+    }
+}
+
+#[test]
 fn test_subject_alt_name_iter() {
     let cert = include_bytes!("../../../test/alt_name_cert.pem");
     let cert = X509::from_pem(cert).unwrap();
 
-    let subject_alt_names = cert.subject_alt_names().unwrap();
+    let subject_alt_names = cert.subject_alt_names().unwrap().unwrap();
     let mut subject_alt_names_iter = subject_alt_names.iter();
     assert_eq!(
         subject_alt_names_iter.next().unwrap().dnsname(),
@@ -262,7 +324,10 @@ fn test_subject_key_id() {
     let cert = include_bytes!("../../../test/nid_test_cert.pem");
     let cert = X509::from_pem(cert).unwrap();
 
-    let ski = cert.subject_key_id().expect("unable to extract SKI");
+    let ski = cert
+        .subject_key_id()
+        .unwrap()
+        .expect("unable to extract SKI");
     assert_eq!(
         ski.as_slice(),
         [
@@ -271,7 +336,7 @@ fn test_subject_key_id() {
         ]
     );
 
-    let aki = cert.authority_key_id();
+    let aki = cert.authority_key_id().unwrap();
     assert!(aki.is_none());
 }
 

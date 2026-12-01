@@ -633,10 +633,12 @@ impl X509Ref {
         unsafe { ffi::X509_subject_name_hash(self.as_ptr()) as u32 }
     }
 
-    /// Returns this certificate's subject alternative name entries, if they exist.
+    /// Returns the subject alternative names, or `None` if the extension is absent.
+    ///
+    /// # Errors
+    /// The extension is duplicated, malformed, or native decoding fails.
     #[corresponds(X509_get_ext_d2i)]
-    #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
-    pub fn subject_alt_names(&self) -> Option<Stack<GeneralName>> {
+    pub fn subject_alt_names(&self) -> Result<Option<Stack<GeneralName>>, ErrorStack> {
         self.alt_names(ffi::NID_subject_alt_name)
     }
 
@@ -648,24 +650,41 @@ impl X509Ref {
         unsafe { X509NameRef::from_const_ptr_opt(ffi::X509_get_issuer_name(self.as_ptr())) }
     }
 
-    /// Returns this certificate's issuer alternative name entries, if they exist.
+    /// Returns the issuer alternative names, or `None` if the extension is absent.
+    ///
+    /// # Errors
+    /// The extension is duplicated, malformed, or native decoding fails.
     #[corresponds(X509_get_ext_d2i)]
-    #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
-    pub fn issuer_alt_names(&self) -> Option<Stack<GeneralName>> {
+    pub fn issuer_alt_names(&self) -> Result<Option<Stack<GeneralName>>, ErrorStack> {
         self.alt_names(ffi::NID_issuer_alt_name)
     }
 
-    fn alt_names(&self, nid: c_int) -> Option<Stack<GeneralName>> {
-        // SAFETY: Both call sites supply a native GENERAL_NAMES extension NID,
-        // and the decoder transfers ownership of the stack and its elements.
-        unsafe {
-            let stack = ffi::X509_get_ext_d2i(self.as_ptr(), nid, ptr::null_mut(), ptr::null_mut());
-            if stack.is_null() {
-                None
-            } else {
-                Some(Stack::from_ptr(stack.cast()))
-            }
+    fn alt_names(&self, nid: c_int) -> Result<Option<Stack<GeneralName>>, ErrorStack> {
+        let mut critical = -1;
+        // SAFETY: Both call sites supply a native GENERAL_NAMES extension NID.
+        // Passing a null index makes duplicate extensions an error. The decoder
+        // writes the presence/criticality status and transfers stack ownership.
+        let ptr = unsafe {
+            ffi::X509_get_ext_d2i(self.as_ptr(), nid, &raw mut critical, ptr::null_mut())
+        };
+        if ptr.is_null() {
+            return match critical {
+                -1 => Ok(None),
+                -2 => Err(ErrorStack::internal_error_str(
+                    "duplicate alternative name extension",
+                )),
+                _ => Err(extension_error()),
+            };
         }
+        // SAFETY: the successful GENERAL_NAMES decoder transfers the stack
+        // and all its elements to this owner.
+        let names = unsafe { Stack::<GeneralName>::from_ptr(ptr.cast()) };
+        if names.is_empty() || names.iter().any(|name| !name.has_valid_alt_name_encoding()) {
+            return Err(ErrorStack::internal_error_str(
+                "invalid alternative name encoding",
+            ));
+        }
+        Ok(Some(names))
     }
 
     /// Returns the optional local certificate alias (PKCS #12 friendly name).
@@ -691,26 +710,43 @@ impl X509Ref {
             .ok_or_else(|| ErrorStack::internal_error_str("invalid native certificate alias"))
     }
 
-    /// Returns this certificate's subject key id, if it exists.
+    /// Returns the cached subject key identifier, if present.
+    ///
+    /// # Errors
+    /// Native certificate extension processing fails.
     #[corresponds(X509_get0_subject_key_id)]
-    #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
-    pub fn subject_key_id(&self) -> Option<&Asn1StringRef> {
-        // SAFETY: The returned subject key identifier is a borrowed embedded ASN.1 string, checked for null.
-        unsafe {
-            let data = ffi::X509_get0_subject_key_id(self.as_ptr());
-            Asn1StringRef::from_const_ptr_opt(data)
-        }
+    pub fn subject_key_id(&self) -> Result<Option<&Asn1StringRef>, ErrorStack> {
+        self.check_extension_cache()?;
+        // SAFETY: the native cache is valid and any returned identifier is
+        // immutably borrowed from this certificate.
+        Ok(unsafe {
+            Asn1StringRef::from_const_ptr_opt(ffi::X509_get0_subject_key_id(self.as_ptr()))
+        })
     }
 
-    /// Returns this certificate's authority key id, if it exists.
+    /// Returns the cached authority key identifier, if the key identifier
+    /// field is present.
+    ///
+    /// # Errors
+    /// Native certificate extension processing fails.
     #[corresponds(X509_get0_authority_key_id)]
-    #[must_use = "Use the returned certificate, component or validity information for inspection or verification."]
-    pub fn authority_key_id(&self) -> Option<&Asn1StringRef> {
-        // SAFETY: The returned authority key identifier is borrowed from the certificate and checked for null.
-        unsafe {
-            let data = ffi::X509_get0_authority_key_id(self.as_ptr());
-            Asn1StringRef::from_const_ptr_opt(data)
+    pub fn authority_key_id(&self) -> Result<Option<&Asn1StringRef>, ErrorStack> {
+        self.check_extension_cache()?;
+        // SAFETY: the native cache is valid and any returned identifier is
+        // immutably borrowed from this certificate.
+        Ok(unsafe {
+            Asn1StringRef::from_const_ptr_opt(ffi::X509_get0_authority_key_id(self.as_ptr()))
+        })
+    }
+
+    fn check_extension_cache(&self) -> Result<(), ErrorStack> {
+        // SAFETY: native synchronizes lazy initialization of the immutable
+        // certificate's extension cache and exposes failure via EXFLAG_INVALID.
+        let flags = unsafe { ffi::X509_get_extension_flags(self.as_ptr()) };
+        if flags & ffi::EXFLAG_INVALID.cast_unsigned() != 0 {
+            return Err(extension_error());
         }
+        Ok(())
     }
 
     #[corresponds(X509_get_pubkey)]
@@ -1000,9 +1036,7 @@ impl fmt::Debug for X509 {
         }
         debug_struct.field("issuer", &self.issuer_name());
         debug_struct.field("subject", &self.subject_name());
-        if let Some(subject_alt_names) = &self.subject_alt_names() {
-            debug_struct.field("subject_alt_names", subject_alt_names);
-        }
+        debug_struct.field("subject_alt_names", &self.subject_alt_names());
         debug_struct.field("not_before", &self.not_before());
         debug_struct.field("not_after", &self.not_after());
 
@@ -1970,7 +2004,30 @@ fn is_ia5_name(bytes: &[u8]) -> bool {
     !bytes.is_empty() && bytes.is_ascii() && !bytes.iter().any(u8::is_ascii_control)
 }
 
+// A cached extension error may have no native diagnostic on subsequent
+// reads. Never mistake an empty native queue for an absent extension.
+fn extension_error() -> ErrorStack {
+    let error = ErrorStack::get();
+    if error.errors().is_empty() {
+        ErrorStack::internal_error_str("invalid certificate extension")
+    } else {
+        error
+    }
+}
+
 impl GeneralNameRef {
+    fn has_valid_alt_name_encoding(&self) -> bool {
+        // SAFETY: reading the discriminant of a live decoded GENERAL_NAME
+        // does not access any union member. Typed getters check their tags.
+        match unsafe { (*self.as_ptr()).type_ } {
+            ffi::GEN_EMAIL => self.email().is_some(),
+            ffi::GEN_DNS => self.dnsname().is_some(),
+            ffi::GEN_URI => self.uri().is_some(),
+            ffi::GEN_IPADD => self.ip_address().is_some(),
+            _ => true,
+        }
+    }
+
     fn ia5_string(&self, ffi_type: c_int) -> Option<&str> {
         // SAFETY: The type discriminant is checked before accessing the
         // matching IA5 union member; its bytes belong to the live name.
@@ -1996,7 +2053,7 @@ impl GeneralNameRef {
         self.ia5_string(ffi::GEN_EMAIL)
     }
 
-    /// Returns the contents of this `GeneralName` if it is a `dNSName`.
+    /// Returns a valid ASCII `dNSName`, or `None` for another name type or invalid encoding.
     #[must_use = "Use the returned certificate attribute or encoded description."]
     pub fn dnsname(&self) -> Option<&str> {
         self.ia5_string(ffi::GEN_DNS)
