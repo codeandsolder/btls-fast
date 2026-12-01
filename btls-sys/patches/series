@@ -43,3 +43,4 @@ always boringssl-immutable-handshake-role.patch
 always boringssl-context-owned-session-cache.patch
 always boringssl-checked-session-lookup.patch
 always boringssl-ec-point-group.patch
+always boringssl-checked-alt-names.patch

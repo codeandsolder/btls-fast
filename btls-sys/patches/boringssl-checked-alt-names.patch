@@ -1,0 +1,104 @@
+diff --git a/crypto/x509/v3_lib.cc b/crypto/x509/v3_lib.cc
+--- a/crypto/x509/v3_lib.cc
++++ b/crypto/x509/v3_lib.cc
+@@ -178,6 +178,33 @@
+ 
+ int X509V3_add_standard_extensions() { return 1; }
+ 
++// Check only certificate alternative-name extensions. Other GeneralName
++// contexts, such as name constraints, have different IP address encodings.
++static bool valid_certificate_alt_names(const GENERAL_NAMES *names) {
++  if (sk_GENERAL_NAME_num(names) == 0) {
++    return false;
++  }
++  for (const GENERAL_NAME *name : names) {
++    if (name->type == GEN_IPADD) {
++      if (name->d.iPAddress->length != 4 && name->d.iPAddress->length != 16) {
++        return false;
++      }
++    } else if (name->type == GEN_DNS || name->type == GEN_EMAIL ||
++               name->type == GEN_URI) {
++      const ASN1_STRING *str = name->d.ia5;
++      if (str->length <= 0) {
++        return false;
++      }
++      for (int i = 0; i < str->length; i++) {
++        if (str->data[i] < 0x20 || str->data[i] > 0x7e) {
++          return false;
++        }
++      }
++    }
++  }
++  return true;
++}
++
+ // Return an extension internal structure
+ 
+ void *X509V3_EXT_d2i(const X509_EXTENSION *ext) {
+@@ -198,6 +225,14 @@
+     ASN1_item_free(reinterpret_cast<ASN1_VALUE *>(ret),
+                    ASN1_ITEM_ptr(method->it));
+     OPENSSL_PUT_ERROR(X509V3, X509V3_R_TRAILING_DATA_IN_EXTENSION);
++    return nullptr;
++  }
++  // The built-in methods decode GENERAL_NAMES. Validate their wire encoding
++  // before making the extension available to any inspection or verifier.
++  if ((method == &v3_subject_alt_name || method == &v3_issuer_alt_name) &&
++      !valid_certificate_alt_names(reinterpret_cast<GENERAL_NAMES *>(ret))) {
++    GENERAL_NAMES_free(reinterpret_cast<GENERAL_NAMES *>(ret));
++    OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NAME);
+     return nullptr;
+   }
+   return ret;
+diff --git a/crypto/x509/v3_utl.cc b/crypto/x509/v3_utl.cc
+--- a/crypto/x509/v3_utl.cc
++++ b/crypto/x509/v3_utl.cc
+@@ -425,7 +425,7 @@
+     if (rv > 0 && peername) {
+       *peername = OPENSSL_strndup((char *)astr, astrlen);
+       if (*peername == nullptr) {
+-        return -1;
++        rv = -1;
+       }
+     }
+     OPENSSL_free(astr);
+@@ -480,8 +480,11 @@
+     }
+     return rv;
+   } else if (critical != -1) {
+-    // Syntax error in the subjectAltName extension.
+-    return 0;
++    // A malformed or duplicate SAN is an error, not a name mismatch.
++    if (critical == -2) {
++      OPENSSL_PUT_ERROR(X509V3, X509V3_R_EXTENSION_EXISTS);
++    }
++    return -1;
+   }
+ 
+   // We're done if CN-ID is not pertinent
+diff --git a/crypto/x509/x509_test.cc b/crypto/x509/x509_test.cc
+--- a/crypto/x509/x509_test.cc
++++ b/crypto/x509/x509_test.cc
+@@ -6445,8 +6445,9 @@
+ 
+     for (const auto &dns : t.invalid_dns_names) {
+       SCOPED_TRACE(dns);
+-      EXPECT_EQ(0, X509_check_host(cert.get(), dns.data(), dns.size(), t.flags,
+-                                   /*peername=*/nullptr));
++      EXPECT_EQ(t.cert_invalid_subject_alt_name ? -1 : 0,
++                X509_check_host(cert.get(), dns.data(), dns.size(), t.flags,
++                                /*peername=*/nullptr));
+       if (t.cert_invalid_subject_alt_name) {
+         EXPECT_TRUE(ErrorsAreAndClear({{ERR_LIB_ASN1, ASN1_R_DECODE_ERROR}}));
+       }
+@@ -6483,8 +6484,8 @@
+ 
+     for (const auto &email : t.invalid_emails) {
+       SCOPED_TRACE(email);
+-      EXPECT_EQ(
+-          0, X509_check_email(cert.get(), email.data(), email.size(), t.flags));
++      EXPECT_EQ(t.cert_invalid_subject_alt_name ? -1 : 0,
++                X509_check_email(cert.get(), email.data(), email.size(), t.flags));
+       if (t.cert_invalid_subject_alt_name) {
+         EXPECT_TRUE(ErrorsAreAndClear({{ERR_LIB_ASN1, ASN1_R_DECODE_ERROR}}));
+       }

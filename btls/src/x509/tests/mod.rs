@@ -2,6 +2,7 @@ use hex::{self, FromHex};
 
 use crate::asn1::Asn1Time;
 use crate::bn::{BigNum, MsbOption};
+use crate::error::ErrorStack;
 use crate::hash::MessageDigest;
 use crate::nid::Nid;
 use crate::pkey::{PKey, Private};
@@ -15,7 +16,8 @@ use crate::x509::extension::{
 use crate::x509::store::X509StoreBuilder;
 use crate::x509::verify::X509CheckFlags;
 use crate::x509::{
-    X509, X509Extension, X509ExtensionRef, X509Name, X509Ref, X509Req, X509StoreContext,
+    GeneralName, X509, X509Extension, X509ExtensionRef, X509Name, X509Ref, X509Req,
+    X509StoreContext,
 };
 const TEST_CERT_DIGEST: &str = "585e3a58acfd3b4e5e2825659407244ddd93539c";
 
@@ -201,16 +203,12 @@ fn alternative_name_inspection_distinguishes_absence_and_invalid_extensions() {
     assert!(absent.subject_alt_names().unwrap().is_none());
     assert!(absent.issuer_alt_names().unwrap().is_none());
 
-    for (nid, inspect) in [
-        (
-            Nid::SUBJECT_ALT_NAME,
-            X509Ref::subject_alt_names as fn(&X509Ref) -> _,
-        ),
-        (
-            Nid::ISSUER_ALT_NAME,
-            X509Ref::issuer_alt_names as fn(&X509Ref) -> _,
-        ),
-    ] {
+    type InspectNames = fn(&X509Ref) -> Result<Option<Stack<GeneralName>>, ErrorStack>;
+    let cases: [(Nid, InspectNames); 2] = [
+        (Nid::SUBJECT_ALT_NAME, X509Ref::subject_alt_names),
+        (Nid::ISSUER_ALT_NAME, X509Ref::issuer_alt_names),
+    ];
+    for (nid, inspect) in cases {
         let valid = X509Extension::new_nid(None, None, nid, "DNS:example.com").unwrap();
         let cert = cert_with_extensions(&[&valid]);
         assert_eq!(
@@ -231,6 +229,38 @@ fn alternative_name_inspection_distinguishes_absence_and_invalid_extensions() {
             let cert = cert_with_extensions(&[&extension]);
             assert!(inspect(&cert).is_err(), "{malformed}");
         }
+    }
+}
+
+#[test]
+fn identity_matching_rejects_malformed_san_even_with_a_valid_sibling() {
+    // Valid DER sequence of an 11-byte DNS name and three-byte IP.
+    let malformed = X509Extension::new_nid(
+        None,
+        None,
+        Nid::SUBJECT_ALT_NAME,
+        "DER:30:12:82:0B:65:78:61:6D:70:6C:65:2E:63:6F:6D:87:03:01:02:03",
+    )
+    .unwrap();
+    let cert = cert_with_extensions(&[&malformed]);
+    assert!(cert.subject_alt_names().is_err());
+    assert!(cert.check_host("example.com").is_err());
+    assert!(cert.check_host("test.example.com").is_err());
+    assert!(cert.check_ip([1, 2, 3, 4].into()).is_err());
+    assert!(cert.subject_key_id().is_err());
+
+    let valid = SubjectAlternativeName::new()
+        .dns("example.com")
+        .build()
+        .unwrap();
+    let duplicate = cert_with_extensions(&[&valid, &valid]);
+    assert!(duplicate.check_host("example.com").is_err());
+    assert!(duplicate.check_ip([1, 2, 3, 4].into()).is_err());
+    let cert = cert_with_extensions(&[&valid]);
+    assert!(cert.check_host("example.com").unwrap());
+    assert!(!cert.check_host("other.example").unwrap());
+    for hostname in ["", "café.example", "example.com\0", "example.com\n"] {
+        assert!(cert.check_host(hostname).is_err());
     }
 }
 
@@ -918,14 +948,14 @@ fn test_load_subject_der() {
 }
 
 #[test]
-fn test_check_ip_asc() {
+fn test_check_ip() {
     // Covers 127.0.0.1 and 0:0:0:0:0:0:0:1
     let cert = include_bytes!("../../../test/alt_name_cert.pem");
     let cert = X509::from_pem(cert).unwrap();
 
-    assert!(cert.check_ip_asc("127.0.0.1").unwrap());
-    assert!(!cert.check_ip_asc("127.0.0.2").unwrap());
+    assert!(cert.check_ip("127.0.0.1".parse().unwrap()).unwrap());
+    assert!(!cert.check_ip("127.0.0.2".parse().unwrap()).unwrap());
 
-    assert!(cert.check_ip_asc("0:0:0:0:0:0:0:1").unwrap());
-    assert!(!cert.check_ip_asc("0:0:0:0:0:0:0:2").unwrap());
+    assert!(cert.check_ip("0:0:0:0:0:0:0:1".parse().unwrap()).unwrap());
+    assert!(!cert.check_ip("0:0:0:0:0:0:0:2".parse().unwrap()).unwrap());
 }

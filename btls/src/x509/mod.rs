@@ -673,18 +673,12 @@ impl X509Ref {
                 -2 => Err(ErrorStack::internal_error_str(
                     "duplicate alternative name extension",
                 )),
-                _ => Err(extension_error()),
+                _ => Err(native_error_or("invalid certificate extension")),
             };
         }
         // SAFETY: the successful GENERAL_NAMES decoder transfers the stack
         // and all its elements to this owner.
-        let names = unsafe { Stack::<GeneralName>::from_ptr(ptr.cast()) };
-        if names.is_empty() || names.iter().any(|name| !name.has_valid_alt_name_encoding()) {
-            return Err(ErrorStack::internal_error_str(
-                "invalid alternative name encoding",
-            ));
-        }
-        Ok(Some(names))
+        Ok(Some(unsafe { Stack::from_ptr(ptr.cast()) }))
     }
 
     /// Returns the optional local certificate alias (PKCS #12 friendly name).
@@ -744,7 +738,7 @@ impl X509Ref {
         // certificate's extension cache and exposes failure via EXFLAG_INVALID.
         let flags = unsafe { ffi::X509_get_extension_flags(self.as_ptr()) };
         if flags & ffi::EXFLAG_INVALID.cast_unsigned() != 0 {
-            return Err(extension_error());
+            return Err(native_error_or("invalid certificate extension"));
         }
         Ok(())
     }
@@ -886,42 +880,67 @@ impl X509Ref {
 
     /// Checks whether the certificate matches the given hostname.
     ///
-    /// This uses the default hostname matching behavior. Use
-    /// [`X509Ref::check_host_with_flags`] to customize it.
+    /// Uses the default hostname matching behavior, including the native
+    /// common-name fallback. Use [`X509Ref::check_host_with_flags`] to customize it.
+    /// This does not establish certificate trust.
     ///
     /// # Errors
-    ///
-    /// Returns a native error for an invalid host string or certificate matcher failure.
+    /// The hostname is empty or not printable ASCII, the subject alternative
+    /// name extension is invalid, or the native matcher fails.
     pub fn check_host(&self, host: &str) -> Result<bool, ErrorStack> {
         self.check_host_with_flags(host, X509CheckFlags::empty())
     }
 
-    /// Checks whether the certificate matches the given hostname using the supplied flags.
+    /// Checks whether the certificate matches a hostname using the supplied flags.
+    ///
+    /// Supply internationalized names as IDNA A-labels. This does not establish trust.
+    ///
+    /// # Errors
+    /// The hostname is empty or not printable ASCII, the subject alternative
+    /// name extension is invalid, or the native matcher fails.
     #[corresponds(X509_check_host)]
     pub fn check_host_with_flags(
         &self,
         host: &str,
         flags: X509CheckFlags,
     ) -> Result<bool, ErrorStack> {
-        // SAFETY: The host byte slice and certificate stay live for the call; BoringSSL receives the exact host length.
-        unsafe {
-            cvt_n(ffi::X509_check_host(
+        if !is_ia5_name(host.as_bytes()) {
+            return Err(ErrorStack::internal_error_str("invalid hostname encoding"));
+        }
+        // SAFETY: the hostname bytes and certificate stay live during the
+        // native call, which receives the exact byte length.
+        let result = unsafe {
+            ffi::X509_check_host(
                 self.as_ptr(),
                 host.as_ptr().cast(),
                 host.len(),
                 flags.bits(),
                 ptr::null_mut(),
-            ))
-            .map(|n| n == 1)
-        }
+            )
+        };
+        match_identity_result(result)
     }
 
-    #[corresponds(X509_check_ip_asc)]
-    pub fn check_ip_asc(&self, address: &str) -> Result<bool, ErrorStack> {
-        let c_str = CString::new(address).map_err(ErrorStack::internal_error)?;
-
-        // SAFETY: The address is a valid NUL-terminated C string for the duration of the native IP matcher.
-        unsafe { cvt_n(ffi::X509_check_ip_asc(self.as_ptr(), c_str.as_ptr(), 0)).map(|n| n == 1) }
+    /// Checks whether the certificate matches the given IP address.
+    /// This does not establish certificate trust.
+    ///
+    /// # Errors
+    /// The subject alternative name extension is invalid or native matching fails.
+    #[corresponds(X509_check_ip)]
+    pub fn check_ip(&self, address: IpAddr) -> Result<bool, ErrorStack> {
+        let result = match address {
+            IpAddr::V4(address) => {
+                let bytes = address.octets();
+                // SAFETY: bytes is a live four-byte IPv4 address.
+                unsafe { ffi::X509_check_ip(self.as_ptr(), bytes.as_ptr(), bytes.len(), 0) }
+            }
+            IpAddr::V6(address) => {
+                let bytes = address.octets();
+                // SAFETY: bytes is a live sixteen-byte IPv6 address.
+                unsafe { ffi::X509_check_ip(self.as_ptr(), bytes.as_ptr(), bytes.len(), 0) }
+            }
+        };
+        match_identity_result(result)
     }
 
     to_pem! {
@@ -2004,30 +2023,28 @@ fn is_ia5_name(bytes: &[u8]) -> bool {
     !bytes.is_empty() && bytes.is_ascii() && !bytes.iter().any(u8::is_ascii_control)
 }
 
+// A mismatch is not an error. Negative native results must retain their
+// diagnostics rather than becoming false (and leaving the queue populated).
+fn match_identity_result(result: c_int) -> Result<bool, ErrorStack> {
+    match result {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(native_error_or("certificate identity matching failed")),
+    }
+}
+
 // A cached extension error may have no native diagnostic on subsequent
 // reads. Never mistake an empty native queue for an absent extension.
-fn extension_error() -> ErrorStack {
+fn native_error_or(message: &'static str) -> ErrorStack {
     let error = ErrorStack::get();
     if error.errors().is_empty() {
-        ErrorStack::internal_error_str("invalid certificate extension")
+        ErrorStack::internal_error_str(message)
     } else {
         error
     }
 }
 
 impl GeneralNameRef {
-    fn has_valid_alt_name_encoding(&self) -> bool {
-        // SAFETY: reading the discriminant of a live decoded GENERAL_NAME
-        // does not access any union member. Typed getters check their tags.
-        match unsafe { (*self.as_ptr()).type_ } {
-            ffi::GEN_EMAIL => self.email().is_some(),
-            ffi::GEN_DNS => self.dnsname().is_some(),
-            ffi::GEN_URI => self.uri().is_some(),
-            ffi::GEN_IPADD => self.ip_address().is_some(),
-            _ => true,
-        }
-    }
-
     fn ia5_string(&self, ffi_type: c_int) -> Option<&str> {
         // SAFETY: The type discriminant is checked before accessing the
         // matching IA5 union member; its bytes belong to the live name.
