@@ -1006,7 +1006,7 @@ mod tests {
     #[test]
     fn integer_to_owned() {
         let bn = BigNum::from_dec_str("1234567890").unwrap();
-        let orig = Asn1Integer::from_bn(bn).unwrap();
+        let orig = Asn1Integer::from_bn(&bn).unwrap();
         let copy = orig.clone();
         assert!(
             orig == copy,
@@ -1032,7 +1032,7 @@ mod tests {
         ];
         for &(value, expected) in cases {
             let bn = BigNum::from_dec_str(value).unwrap();
-            let integer = Asn1Integer::from_bn(bn).unwrap();
+            let integer = Asn1Integer::from_bn(&bn).unwrap();
             assert_eq!(integer.to_der_contents().unwrap(), expected, "{value}");
         }
     }
