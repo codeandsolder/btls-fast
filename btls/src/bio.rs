@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn memory_bio_contents_are_length_delimited() {
         let bio = MemBio::new().unwrap();
-        assert!(bio.get_buf().unwrap().is_empty());
+        assert_eq!(bio.get_buf().unwrap(), &[] as &[u8]);
         let input = b"first\0second";
         // SAFETY: this BIO is owned by the test and input describes its
         // initialized readable bytes for the duration of the native write.
@@ -97,7 +97,7 @@ mod tests {
                 input.as_ptr().cast(),
                 input.len(),
             ))
-            .unwrap()
+            .unwrap();
         };
         assert_eq!(bio.get_buf().unwrap(), input);
     }

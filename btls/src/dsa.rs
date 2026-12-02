@@ -567,6 +567,6 @@ mod test {
         let shared = key.clone();
         assert_eq!(key.pub_key().to_vec(), shared.pub_key().to_vec());
         drop(key);
-        assert!(!shared.pub_key().to_vec().is_empty());
+        assert_ne!(shared.pub_key().to_vec(), [] as [u8; 0]);
     }
 }

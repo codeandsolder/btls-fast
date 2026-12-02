@@ -230,19 +230,15 @@ mod tests {
     use crate::nid::Nid;
     use crate::pkey::PKey;
 
-    fn generate_key() -> PKey<Private> {
-        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
-        let ec_key = EcKey::generate(&group).unwrap();
-        PKey::from_ec_key(ec_key).unwrap()
-    }
-
-    fn spki_from_pkey(pkey: &PKey<Private>) -> Vec<u8> {
-        pkey.public_key_to_der().unwrap()
+    fn generate_key() -> Result<PKey<Private>, ErrorStack> {
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
+        let ec_key = EcKey::generate(&group)?;
+        PKey::from_ec_key(ec_key)
     }
 
     #[test]
     fn credential_publication_requires_all_components() {
-        let key = generate_key();
+        let key = generate_key().unwrap();
         assert!(
             SslCredential::new_raw_public_key()
                 .unwrap()
@@ -254,7 +250,7 @@ mod tests {
         private_only.set_private_key(&key).unwrap();
         assert!(private_only.build().is_err());
 
-        let spki = spki_from_pkey(&key);
+        let spki = key.public_key_to_der().unwrap();
         let mut public_only = SslCredential::new_raw_public_key().unwrap();
         public_only.set_spki_bytes(Some(&spki)).unwrap();
         assert!(public_only.build().is_err());
@@ -267,7 +263,7 @@ mod tests {
 
     #[test]
     fn set_spki_bytes_none_derives_from_private_key() {
-        let key = generate_key();
+        let key = generate_key().unwrap();
 
         let mut cred = SslCredential::new_raw_public_key().unwrap();
         cred.set_private_key(&key).unwrap();
@@ -286,8 +282,8 @@ mod tests {
 
     #[test]
     fn set_spki_bytes_some_matching_private_key_succeeds() {
-        let key = generate_key();
-        let spki = spki_from_pkey(&key);
+        let key = generate_key().unwrap();
+        let spki = key.public_key_to_der().unwrap();
 
         let mut cred = SslCredential::new_raw_public_key().unwrap();
         cred.set_private_key(&key).unwrap();
@@ -296,9 +292,9 @@ mod tests {
 
     #[test]
     fn set_spki_bytes_some_mismatched_private_key_fails() {
-        let key = generate_key();
-        let other_key = generate_key();
-        let wrong_spki = spki_from_pkey(&other_key);
+        let key = generate_key().unwrap();
+        let other_key = generate_key().unwrap();
+        let wrong_spki = other_key.public_key_to_der().unwrap();
 
         let mut cred = SslCredential::new_raw_public_key().unwrap();
         cred.set_private_key(&key).unwrap();

@@ -387,8 +387,8 @@ mod tests {
     #[test]
     fn secret_c_string_is_terminated_and_rejects_embedded_nul() {
         let pass = SecretCString::new(b"abc").unwrap();
-        // SAFETY: the wrapper owns a valid NUL-terminated byte string.
         assert_eq!(
+            // SAFETY: The wrapper owns the live NUL-terminated byte string for this read.
             unsafe { std::ffi::CStr::from_ptr(pass.as_ptr()) }.to_bytes(),
             b"abc"
         );

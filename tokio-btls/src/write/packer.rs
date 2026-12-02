@@ -174,23 +174,27 @@ mod tests {
         }
 
         // Whole writes: every record fits the limit, and the records add up to the input.
-        let segments: Vec<Vec<u8>> = [0, 3, 16384, 0, 40965, 1, 0, 300, 100, 200, 32771, 9]
+        let segments: Vec<Vec<u8>> = [0_usize, 3, 16384, 0, 40965, 1, 0, 300, 100, 200, 32771, 9]
             .into_iter()
             .enumerate()
-            .map(|(i, len)| (0..len).map(|offset| (offset as u8) ^ (i as u8)).collect())
+            .map(|(i, len)| {
+                (0..len)
+                    .map(|offset| offset.to_le_bytes()[0] ^ i.to_le_bytes()[0])
+                    .collect()
+            })
             .collect();
         let bufs: Vec<_> = segments.iter().map(|buf| io::IoSlice::new(buf)).collect();
         for limit in [512, 1000, MAX_RECORD] {
             let mut packer = Packer::new(&bufs);
             packer.limit = limit;
-            let mut packed = Vec::new();
+            let mut joined = Vec::new();
             while let Some(record) = packer.next_record() {
                 assert!(!record.is_empty() && record.len() <= limit, "{limit}");
-                packed.extend_from_slice(record);
+                joined.extend_from_slice(record);
                 let n = record.len();
                 packer.advance(n);
             }
-            assert_eq!(packed, segments.concat(), "{limit}");
+            assert_eq!(joined, segments.concat(), "{limit}");
         }
     }
 }

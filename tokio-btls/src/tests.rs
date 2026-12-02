@@ -26,14 +26,26 @@ use crate::{
 ///
 /// A spent `budget` stalls writes, or fails them with `TimedOut` if `fail_when_spent` is set.
 /// It counts write polls and copies the bytes it accepts into `tap`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GateMode {
+    Open,
+    Closed,
+    Broken,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exhaustion {
+    Stall,
+    Timeout,
+}
+
 struct Gate {
     io: DuplexStream,
-    open: bool,
+    mode: GateMode,
     budget: usize,
-    fail_when_spent: bool,
+    exhaustion: Exhaustion,
     interrupt: bool,
     interrupt_flush: bool,
-    broken: bool,
     polls: usize,
     tap: Vec<u8>,
     // Returned once instead of `Pending` when no data is left: EOF or an error.
@@ -42,14 +54,13 @@ struct Gate {
 
 impl Gate {
     fn new(io: DuplexStream) -> Self {
-        Gate {
+        Self {
             io,
-            open: true,
+            mode: GateMode::Open,
             budget: usize::MAX,
-            fail_when_spent: false,
+            exhaustion: Exhaustion::Stall,
             interrupt: false,
             interrupt_flush: false,
-            broken: false,
             polls: 0,
             tap: Vec::new(),
             drained: None,
@@ -65,7 +76,7 @@ impl AsyncRead for Gate {
     ) -> Poll<io::Result<()>> {
         match Pin::new(&mut self.io).poll_read(cx, buf) {
             Poll::Pending => self.drained.take().map_or(Poll::Pending, Poll::Ready),
-            read => read,
+            read @ Poll::Ready(_) => read,
         }
     }
 }
@@ -77,16 +88,17 @@ impl AsyncWrite for Gate {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         self.polls += 1;
-        if self.broken {
+        if self.mode == GateMode::Broken {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
         if mem::take(&mut self.interrupt) {
             return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
         }
-        if self.open && self.budget == 0 && self.fail_when_spent {
+        if self.mode == GateMode::Open && self.budget == 0 && self.exhaustion == Exhaustion::Timeout
+        {
             return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
         }
-        if !self.open || self.budget == 0 {
+        if self.mode == GateMode::Closed || self.budget == 0 {
             return Poll::Pending;
         }
         let n = buf.len().min(self.budget);
@@ -266,7 +278,7 @@ async fn read_reports_an_end_after_the_data_before_it() {
         assert_eq!(read.filled(), b"payload");
         let mut read = ReadBuf::new(&mut buf);
         match Pin::new(&mut client).poll_read(&mut cx, &mut read) {
-            Poll::Ready(Ok(())) if !corrupt => assert!(read.filled().is_empty()),
+            Poll::Ready(Ok(())) if !corrupt => assert_eq!(read.filled(), &[] as &[u8]),
             Poll::Ready(Err(_)) if corrupt => {}
             other => panic!("the end was lost: {other:?}"),
         }
@@ -279,16 +291,16 @@ async fn shutdown_resumes_after_backpressure() {
     let mut cx = Context::from_waker(Waker::noop());
 
     // close_notify is queued, but the transport takes nothing yet.
-    client.get_mut().open = false;
+    client.get_mut().mode = GateMode::Closed;
     assert!(Pin::new(&mut client).poll_shutdown(&mut cx).is_pending());
 
-    client.get_mut().open = true;
+    client.get_mut().mode = GateMode::Open;
     let res = Pin::new(&mut client).poll_shutdown(&mut cx);
     assert!(matches!(res, Poll::Ready(Ok(()))));
 
     let mut buf = Vec::new();
     server.read_to_end(&mut buf).await.unwrap();
-    assert!(buf.is_empty());
+    assert_eq!(buf, [] as [u8; 0]);
 }
 
 #[tokio::test]
@@ -297,7 +309,7 @@ async fn sealed_records_survive_a_failed_drain() {
         let (mut client, mut server) = tls_pair_with(version, None).await;
         let mut cx = Context::from_waker(Waker::noop());
         let data: Vec<_> = (0..3 * MAX_RECORD)
-            .map(|offset| (offset ^ (offset >> 8)) as u8)
+            .map(|offset| (offset ^ (offset >> 8)).to_le_bytes()[0])
             .collect();
 
         // A one-time error after sealing must be reported without replaying
@@ -317,7 +329,7 @@ async fn sealed_records_survive_a_failed_drain() {
         // The transport takes part of the records, then fails. The sealed plaintext must be
         // reported, or the caller would send it again.
         client.get_mut().budget = 20_000;
-        client.get_mut().fail_when_spent = true;
+        client.get_mut().exhaustion = Exhaustion::Timeout;
         let n = match Pin::new(&mut client).poll_write(&mut cx, &data) {
             Poll::Ready(Ok(n)) => n,
             result => panic!("expected the sealed length: {result:?}"),
@@ -346,12 +358,14 @@ async fn sealed_records_survive_a_failed_drain() {
 async fn short_fragments_preserve_vectored_prefix_after_retries() {
     for version in [SslVersion::TLS1_2, SslVersion::TLS1_3] {
         let (mut client, mut server) = tls_pair_with(version, Some(512)).await;
-        let segments: Vec<Vec<u8>> = [0, 3, 16384, 0, 40965, 1, 0, 32771, 95000, 0]
+        let segments: Vec<Vec<u8>> = [0_usize, 3, 16384, 0, 40965, 1, 0, 32771, 95000, 0]
             .into_iter()
             .enumerate()
             .map(|(i, len)| {
                 (0..len)
-                    .map(|offset| ((offset ^ (offset >> 8)) as u8).wrapping_add(i as u8))
+                    .map(|offset| {
+                        (offset ^ (offset >> 8)).to_le_bytes()[0].wrapping_add(i.to_le_bytes()[0])
+                    })
                     .collect()
             })
             .collect();
@@ -428,13 +442,13 @@ async fn buffer_cap_and_persistent_errors_preserve_consumed_prefix() {
         let (mut client, mut server) = tls_pair_with(version, None).await;
         let mut cx = Context::from_waker(Waker::noop());
         let data: Vec<_> = (0..6 * MAX_RECORD)
-            .map(|offset| (offset ^ (offset >> 8)) as u8)
+            .map(|offset| (offset ^ (offset >> 8)).to_le_bytes()[0])
             .collect();
         let mut expected = Vec::new();
 
         // While the transport is blocked, a write past the cap still takes a last tail of at
         // most one record, and later writes accept nothing.
-        client.get_mut().open = false;
+        client.get_mut().mode = GateMode::Closed;
         let tail = &data[..5 * MAX_RECORD];
         assert!(matches!(
             Pin::new(&mut client).poll_write(&mut cx, tail),
@@ -452,7 +466,7 @@ async fn buffer_cap_and_persistent_errors_preserve_consumed_prefix() {
         assert_eq!(client.0.get_ref().write_buf.len(), buffered);
 
         // A persistent error prevents every later write from accepting more input.
-        client.get_mut().broken = true;
+        client.get_mut().mode = GateMode::Broken;
         for _ in 0..2 {
             match Pin::new(&mut client).poll_flush(&mut cx) {
                 Poll::Ready(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::BrokenPipe),
@@ -464,20 +478,19 @@ async fn buffer_cap_and_persistent_errors_preserve_consumed_prefix() {
             }
             assert_eq!(client.0.get_ref().write_buf.len(), buffered);
         }
-        client.get_mut().broken = false;
-        client.get_mut().open = true;
+        client.get_mut().mode = GateMode::Open;
         client.flush().await.unwrap();
         assert!(client.0.get_ref().write_buf.is_empty());
 
         // A write longer than the cap plus one record stops at the cap.
-        client.get_mut().open = false;
+        client.get_mut().mode = GateMode::Closed;
         let consumed = match Pin::new(&mut client).poll_write(&mut cx, &data) {
             Poll::Ready(Ok(n)) => n,
             result => panic!("initial buffering failed: {result:?}"),
         };
         assert!(consumed > 0 && consumed < data.len());
         assert!(client.0.get_ref().write_buf.len() >= WRITE_BUF_CAPACITY);
-        client.get_mut().open = true;
+        client.get_mut().mode = GateMode::Open;
         client.write_all(&data[consumed..]).await.unwrap();
         client.flush().await.unwrap();
         assert!(client.0.get_ref().write_buf.is_empty());
@@ -485,7 +498,7 @@ async fn buffer_cap_and_persistent_errors_preserve_consumed_prefix() {
 
         // If the error first occurs after sealing, report the consumed plaintext once.
         let tail = b"tail-queued-before-reporting-error";
-        client.get_mut().broken = true;
+        client.get_mut().mode = GateMode::Broken;
         assert!(matches!(
             Pin::new(&mut client).poll_write(&mut cx, tail),
             Poll::Ready(Ok(n)) if n == tail.len()
@@ -504,7 +517,7 @@ async fn buffer_cap_and_persistent_errors_preserve_consumed_prefix() {
             assert_eq!(client.0.get_ref().write_buf.len(), buffered);
         }
 
-        client.get_mut().broken = false;
+        client.get_mut().mode = GateMode::Open;
         client.shutdown().await.unwrap();
         expected.extend_from_slice(tail);
         let mut received = Vec::new();
@@ -522,7 +535,7 @@ async fn vectored_write_seals_full_records() {
         let frames: Vec<Vec<u8>> = (0..8u8)
             .map(|i| {
                 let len = if i % 2 == 0 { 9 } else { MAX_RECORD };
-                (0..len).map(|offset| offset as u8 ^ i).collect()
+                (0..len).map(|offset| offset.to_le_bytes()[0] ^ i).collect()
             })
             .collect();
         let bufs: Vec<_> = frames.iter().map(|frame| io::IoSlice::new(frame)).collect();
@@ -564,7 +577,7 @@ async fn small_write_is_one_transport_write() {
     assert_eq!(client.0.get_ref().write_buf.capacity(), 0);
 
     // The record stays buffered while the transport takes nothing.
-    client.get_mut().open = false;
+    client.get_mut().mode = GateMode::Closed;
     let res = Pin::new(&mut client).poll_write(&mut cx, &[2; 100]);
     assert!(matches!(res, Poll::Ready(Ok(100))));
     assert_eq!(client.get_ref().polls, 2);
@@ -576,9 +589,9 @@ async fn small_write_is_one_transport_write() {
     assert_eq!(client.get_ref().polls, 3);
 
     // Nor once the `SSL_write` fallback's last record gets `Pending`.
-    client.get_mut().open = true;
+    client.get_mut().mode = GateMode::Open;
     client.flush().await.unwrap();
-    client.get_mut().open = false;
+    client.get_mut().mode = GateMode::Closed;
     let polls = client.get_ref().polls;
     let bufs = [io::IoSlice::new(&[4; 100])];
     let res = Pin::new(&mut client).with_context(&mut cx, |s| {
@@ -590,7 +603,7 @@ async fn small_write_is_one_transport_write() {
     assert_eq!(client.get_ref().polls, polls + 1);
     assert!(!client.0.get_ref().write_buf.is_empty());
 
-    client.get_mut().open = true;
+    client.get_mut().mode = GateMode::Open;
     client.shutdown().await.unwrap();
     let mut received = Vec::new();
     server.read_to_end(&mut received).await.unwrap();
@@ -609,7 +622,7 @@ async fn stack_overflow_goes_out_in_the_same_write() {
     )
     .await;
     let mut cx = Context::from_waker(Waker::noop());
-    let data: Vec<u8> = (0..MAX_RECORD).map(|i| (i % 251) as u8).collect();
+    let data: Vec<u8> = (0_u8..251).cycle().take(MAX_RECORD).collect();
 
     let limits = client.ssl().seal_app_data_limits();
     let res = Pin::new(&mut client).poll_write(&mut cx, &data);
@@ -633,7 +646,7 @@ async fn full_aead_record_fits_stack_and_writes_once() {
     // It must seal and transmit in one transport poll.
     let (mut client, mut server) = tls_pair().await;
     let mut cx = Context::from_waker(Waker::noop());
-    let data: Vec<u8> = (0..MAX_RECORD).map(|i| (i % 251) as u8).collect();
+    let data: Vec<u8> = (0_u8..251).cycle().take(MAX_RECORD).collect();
 
     let limits = client.ssl().seal_app_data_limits();
     let res = Pin::new(&mut client).poll_write(&mut cx, &data);
@@ -703,7 +716,7 @@ async fn key_update_ack_from_a_read_goes_out_first() {
         let (mut client, mut server) = tls_pair_with(SslVersion::TLS1_3, None).await;
         let mut cx = Context::from_waker(Waker::noop());
         if !early.is_empty() {
-            client.get_mut().open = false;
+            client.get_mut().mode = GateMode::Closed;
             let res = Pin::new(&mut client).poll_write(&mut cx, early);
             assert!(matches!(res, Poll::Ready(Ok(n)) if n == early.len()));
         }
@@ -724,7 +737,7 @@ async fn key_update_ack_from_a_read_goes_out_first() {
             } else {
                 let res = Pin::new(&mut client).poll_write(&mut cx, late);
                 assert!(matches!(res, Poll::Ready(Ok(n)) if n == late.len()));
-                client.get_mut().open = true;
+                client.get_mut().mode = GateMode::Open;
             }
             assert!(pending(client.ssl()).is_none_or(|len| len == 0));
         }
@@ -743,10 +756,10 @@ async fn write_after_shutdown_fails() {
     let mut cx = Context::from_waker(Waker::noop());
 
     // close_notify stays buffered while the transport takes nothing.
-    client.get_mut().open = false;
+    client.get_mut().mode = GateMode::Closed;
     assert!(Pin::new(&mut client).poll_shutdown(&mut cx).is_pending());
     let buffered = client.0.get_ref().write_buf.buffered().to_vec();
-    assert!(!buffered.is_empty());
+    assert_ne!(buffered, [] as [u8; 0]);
 
     let polls = client.get_ref().polls;
     match Pin::new(&mut client).poll_write(&mut cx, b"late") {
@@ -762,11 +775,11 @@ async fn write_after_shutdown_fails() {
     assert_eq!(client.get_ref().polls, polls + 1);
     assert_eq!(client.0.get_ref().write_buf.buffered(), buffered);
 
-    client.get_mut().open = true;
+    client.get_mut().mode = GateMode::Open;
     client.shutdown().await.unwrap();
     let mut received = Vec::new();
     server.read_to_end(&mut received).await.unwrap();
-    assert!(received.is_empty());
+    assert_eq!(received, [] as [u8; 0]);
 }
 
 #[tokio::test]
@@ -779,7 +792,7 @@ async fn shutdown_after_fatal_alert_closes_the_transport() {
     let mut record = vec![23, 3, 3, 0, 32];
     record.resize(5 + 32, 0);
     server.get_mut().write_all(&record).await.unwrap();
-    client.get_mut().open = false;
+    client.get_mut().mode = GateMode::Closed;
     let mut buf = [0; 16];
     let mut read = ReadBuf::new(&mut buf);
     let res = Pin::new(&mut client).poll_read(&mut cx, &mut read);
@@ -788,7 +801,7 @@ async fn shutdown_after_fatal_alert_closes_the_transport() {
     assert!(matches!(records(&alert)[..], [(21, _)]), "{alert:?}");
 
     // Shutdown sends the alert in place of close_notify and closes the transport.
-    client.get_mut().open = true;
+    client.get_mut().mode = GateMode::Open;
     client.shutdown().await.unwrap();
     let mut wire = Vec::new();
     server.get_mut().read_to_end(&mut wire).await.unwrap();
@@ -913,7 +926,7 @@ async fn early_data_budget_keeps_full_records() {
     let res = Pin::new(&mut server).poll_accept(&mut cx);
     assert!(matches!(res, Poll::Ready(Ok(()))), "{res:?}");
     client.get_mut().tap.clear();
-    let data: Vec<u8> = (0..2 * MAX_RECORD).map(|i| i as u8).collect();
+    let data: Vec<u8> = (0_u8..=u8::MAX).cycle().take(2 * MAX_RECORD).collect();
     let res = Pin::new(&mut client).poll_write(&mut cx, &data);
     assert!(
         matches!(res, Poll::Ready(Ok(n)) if n == data.len()),

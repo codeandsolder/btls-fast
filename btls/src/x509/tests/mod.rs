@@ -97,11 +97,11 @@ fn test_debug() {
     let debugged = format!("{cert:#?}");
 
     assert!(debugged.contains(r#"serial_number: "8771f7bdee982fa5""#));
-    assert!(debugged.contains(r#"signature_algorithm: sha256WithRSAEncryption"#));
+    assert!(debugged.contains("signature_algorithm: sha256WithRSAEncryption"));
     assert!(debugged.contains(r#"countryName = "AU""#));
     assert!(debugged.contains(r#"stateOrProvinceName = "Some-State""#));
-    assert!(debugged.contains(r#"not_before: Aug 12 21:37:58 2026 GMT"#));
-    assert!(debugged.contains(r#"not_after: Aug  9 21:37:58 2036 GMT"#));
+    assert!(debugged.contains("not_before: Aug 12 21:37:58 2026 GMT"));
+    assert!(debugged.contains("not_after: Aug  9 21:37:58 2036 GMT"));
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn test_save_der() {
     let cert = X509::from_pem(cert).unwrap();
 
     let der = cert.to_der().unwrap();
-    assert!(!der.is_empty());
+    assert_ne!(der, [] as [u8; 0]);
 }
 
 #[test]
@@ -174,9 +174,7 @@ fn test_nameref_iterator() {
     assert_eq!(friendly.object().nid().as_raw(), Nid::FRIENDLYNAME.as_raw());
     assert_eq!(friendly.data().as_utf8().unwrap(), "Example");
 
-    if all_entries.next().is_some() {
-        panic!();
-    }
+    assert!(all_entries.next().is_none());
 }
 
 #[test]
@@ -211,11 +209,11 @@ fn test_subject_alt_name() {
 
 #[test]
 fn alternative_name_inspection_distinguishes_absence_and_invalid_extensions() {
+    type InspectNames = fn(&X509Ref) -> Result<Option<Stack<GeneralName>>, ErrorStack>;
     let absent = cert_with_extensions(&[]);
     assert!(absent.subject_alt_names().unwrap().is_none());
     assert!(absent.issuer_alt_names().unwrap().is_none());
 
-    type InspectNames = fn(&X509Ref) -> Result<Option<Stack<GeneralName>>, ErrorStack>;
     let cases: [(Nid, InspectNames); 2] = [
         (Nid::SUBJECT_ALT_NAME, X509Ref::subject_alt_names),
         (Nid::ISSUER_ALT_NAME, X509Ref::issuer_alt_names),
@@ -789,17 +787,32 @@ fn test_verify_cert() {
     let mut context = X509StoreContext::new().unwrap();
     assert!(
         context
-            .init(&store, &cert, &chain, |c| c.verify_cert())
+            .init(
+                &store,
+                &cert,
+                &chain,
+                crate::x509::X509StoreContextRef::verify_cert
+            )
             .unwrap()
     );
     assert!(
         !context
-            .init(&empty_store, &cert, &chain, |c| c.verify_cert())
+            .init(
+                &empty_store,
+                &cert,
+                &chain,
+                crate::x509::X509StoreContextRef::verify_cert
+            )
             .unwrap()
     );
     assert!(
         context
-            .init(&store, &cert, &chain, |c| c.verify_cert())
+            .init(
+                &store,
+                &cert,
+                &chain,
+                crate::x509::X509StoreContextRef::verify_cert
+            )
             .unwrap()
     );
 
@@ -891,7 +904,12 @@ fn verification_purpose_enforces_extended_key_usage() {
         store.verify_param_mut().set_purpose(purpose).unwrap();
         let mut context = X509StoreContext::new().unwrap();
         let verified = context
-            .init(&store.build(), &leaf, &chain, |ctx| ctx.verify_cert())
+            .init(
+                &store.build(),
+                &leaf,
+                &chain,
+                crate::x509::X509StoreContextRef::verify_cert,
+            )
             .unwrap();
         assert_eq!(verified, expected);
     }
@@ -946,7 +964,12 @@ fn test_verify_fails() {
     let mut context = X509StoreContext::new().unwrap();
     assert!(
         !context
-            .init(&store, &cert, &chain, |c| c.verify_cert())
+            .init(
+                &store,
+                &cert,
+                &chain,
+                crate::x509::X509StoreContextRef::verify_cert
+            )
             .unwrap()
     );
 }
@@ -958,7 +981,7 @@ fn test_save_subject_der() {
 
     let der = cert.subject_name().unwrap().to_der().unwrap();
     println!("der: {der:?}");
-    assert!(!der.is_empty());
+    assert_ne!(der, [] as [u8; 0]);
 }
 
 #[test]

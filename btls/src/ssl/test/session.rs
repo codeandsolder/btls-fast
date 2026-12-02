@@ -102,6 +102,7 @@ fn new_get_session_callback() {
             SERVER_SESSION_DER.set(session.to_bytes().unwrap()).unwrap();
         })
         .unwrap();
+    // SAFETY: The callback only deserializes a session issued by this test server and checks its requested session ID.
     unsafe {
         server
             .ctx()
@@ -204,6 +205,7 @@ fn new_get_session_callback_pending() {
     server
         .ctx()
         .set_session_cache_mode(SslSessionCacheMode::SERVER | SslSessionCacheMode::NO_INTERNAL);
+    // SAFETY: The callback returns only pending or a cache miss, never an externally supplied session.
     unsafe {
         server
             .ctx()

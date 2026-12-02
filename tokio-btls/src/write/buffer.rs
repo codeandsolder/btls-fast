@@ -51,7 +51,7 @@ impl WriteBuffer {
 
     /// Capacity of the backing allocation.
     #[cfg(test)]
-    pub(crate) fn capacity(&self) -> usize {
+    pub(crate) const fn capacity(&self) -> usize {
         self.bytes.capacity()
     }
 
@@ -399,7 +399,7 @@ mod tests {
         // the stream is Unpin and the transport stays on this thread.
         unsafe { wrapper.transport.set_context(&mut cx) };
 
-        wrapper.write_all(&[0; 3 * CHUNK]).unwrap();
+        wrapper.write_all(&vec![0; 3 * CHUNK]).unwrap();
         for _ in 0..64 {
             wrapper.write_all(&[1; CHUNK]).unwrap();
             // The transport takes one record's worth per drain and never catches up.
@@ -429,7 +429,7 @@ mod tests {
         let mut capacity = 0;
         for i in 0..1000usize {
             // Records average slightly more than the 37 bytes the transport takes per round.
-            let record: Vec<u8> = (0..1 + i % 74).map(|j| (i ^ j) as u8).collect();
+            let record: Vec<u8> = (0..=i % 74).map(|j| (i ^ j).to_le_bytes()[0]).collect();
             expected.extend_from_slice(&record);
             wrapper.transport.stream.budget = 37;
             if i % 3 == 1 {
@@ -542,8 +542,8 @@ mod tests {
             (16384, 22, 0, 0, 98304, 65536),
             // A TLS 1.3 server's first write with its tickets.
             (16384, 22, 520, 0, 16384, 16384),
-            (512, 22, 0, 0, 185124, 62976),
-            (512, 29, 0, 0, 185124, 62464),
+            (512, 22, 0, 0, 185_124, 62976),
+            (512, 29, 0, 0, 185_124, 62464),
             (16384, 22, 16500, 0, 98304, 49152),
             (16384, 22, 0, 60000, 98304, 16384),
             (16384, 22, 6000, 60000, 98304, 16384),
@@ -561,7 +561,7 @@ mod tests {
             for overhead in [22, 29, 85] {
                 for pending in [0, 520, 16500] {
                     for buffered in [0, 1, 30000, WRITE_BUF_CAPACITY - 1] {
-                        for total in [1, 100, 16384, 16385, 65572, 81920, 98304, 185124] {
+                        for total in [1, 100, 16384, 16385, 65572, 81920, 98304, 185_124] {
                             let args = (fragment, overhead, pending, buffered, total);
                             assert_eq!(
                                 seal_budget(fragment, overhead, pending, buffered, total),
