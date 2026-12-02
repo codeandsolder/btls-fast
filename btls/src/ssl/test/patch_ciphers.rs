@@ -155,13 +155,16 @@ impl SslContext {
     }
 
     fn new(cipher: &AddedCipher, identity: Option<Identity>) -> Self {
+        // SAFETY: TLS_method returns the static native TLS method.
         let method = unsafe { ffi::TLS_method() };
         let context =
+            // SAFETY: method is the native TLS method; the new context reference is checked for null and owned by the wrapper.
             NonNull::new(unsafe { ffi::SSL_CTX_new(method) }).expect("SSL_CTX_new returned null");
         let context = Self(context);
         let cipher_name = CString::new(cipher.rule_name).unwrap();
         let tls12 = u16::try_from(ffi::TLS1_2_VERSION).unwrap();
 
+        // SAFETY: The context is live and uniquely configured; cipher_name is a live NUL-terminated string for the synchronous setter.
         unsafe {
             assert_eq!(
                 ffi::SSL_CTX_set_min_proto_version(context.as_ptr(), tls12),
@@ -187,6 +190,7 @@ impl SslContext {
         if let Some(identity) = identity {
             let certificate = fixture_c_string(identity.certificate());
             let private_key = fixture_c_string(identity.private_key());
+            // SAFETY: The live context and both NUL-terminated path strings remain valid through the synchronous file loads.
             unsafe {
                 assert_eq!(
                     ffi::SSL_CTX_use_certificate_chain_file(context.as_ptr(), certificate.as_ptr()),
@@ -223,6 +227,7 @@ impl SslContext {
 
 impl Drop for SslContext {
     fn drop(&mut self) {
+        // SAFETY: This wrapper owns exactly one live SSL_CTX reference.
         unsafe { ffi::SSL_CTX_free(self.as_ptr()) };
     }
 }
@@ -232,6 +237,7 @@ struct SslHandle(NonNull<ffi::SSL>);
 impl SslHandle {
     fn new(context: &SslContext) -> Self {
         Self(
+            // SAFETY: The context is live and SSL_new retains its reference on success; the result is checked for null.
             NonNull::new(unsafe { ffi::SSL_new(context.as_ptr()) }).expect("SSL_new returned null"),
         )
     }
@@ -241,26 +247,29 @@ impl SslHandle {
     }
 
     fn handshake_step(&self) -> Result<bool, String> {
+        // SAFETY: The owned SSL is live and used synchronously by this fixture.
         let result = unsafe { ffi::SSL_do_handshake(self.as_ptr()) };
         if result == 1 {
             return Ok(true);
         }
 
+        // SAFETY: result is the return value of the immediately preceding handshake on this SSL.
         let error = unsafe { ffi::SSL_get_error(self.as_ptr(), result) };
         if error == ffi::SSL_ERROR_WANT_READ || error == ffi::SSL_ERROR_WANT_WRITE {
             Ok(false)
         } else {
-            Err(ssl_failure(self.as_ptr(), result))
+            Err(ssl_failure(self, result))
         }
     }
 
     fn write_all(&self, data: &[u8]) -> Result<(), String> {
         let len = i32::try_from(data.len()).map_err(|error| error.to_string())?;
+        // SAFETY: The owned SSL is live and data is readable for the checked native length.
         let written = unsafe { ffi::SSL_write(self.as_ptr(), data.as_ptr().cast::<c_void>(), len) };
         if written == len {
             Ok(())
         } else {
-            Err(ssl_failure(self.as_ptr(), written))
+            Err(ssl_failure(self, written))
         }
     }
 
@@ -270,6 +279,7 @@ impl SslHandle {
         while offset < output.len() {
             let remaining =
                 i32::try_from(output.len() - offset).map_err(|error| error.to_string())?;
+            // SAFETY: The owned SSL is live and output[offset..] has exactly remaining writable bytes.
             let read = unsafe {
                 ffi::SSL_read(
                     self.as_ptr(),
@@ -278,7 +288,7 @@ impl SslHandle {
                 )
             };
             if read <= 0 {
-                return Err(ssl_failure(self.as_ptr(), read));
+                return Err(ssl_failure(self, read));
             }
             offset += usize::try_from(read).unwrap();
         }
@@ -290,11 +300,12 @@ impl SslHandle {
         let mut output = Vec::new();
         let mut buffer = [0; 4096];
         loop {
+            // SAFETY: The owned SSL is live and buffer is writable for its full checked length.
             let read = unsafe {
                 ffi::SSL_read(
                     self.as_ptr(),
                     buffer.as_mut_ptr().cast::<c_void>(),
-                    buffer.len() as i32,
+                    i32::try_from(buffer.len()).map_err(|error| error.to_string())?,
                 )
             };
             if read > 0 {
@@ -302,18 +313,20 @@ impl SslHandle {
                 continue;
             }
 
+            // SAFETY: read is the return value of the immediately preceding SSL_read on this SSL.
             let error = unsafe { ffi::SSL_get_error(self.as_ptr(), read) };
             if error == ffi::SSL_ERROR_ZERO_RETURN || (error == ffi::SSL_ERROR_SYSCALL && read == 0)
             {
                 return Ok(output);
             }
-            return Err(ssl_failure(self.as_ptr(), read));
+            return Err(ssl_failure(self, read));
         }
     }
 }
 
 impl Drop for SslHandle {
     fn drop(&mut self) {
+        // SAFETY: This wrapper owns exactly one live SSL reference.
         unsafe { ffi::SSL_free(self.as_ptr()) };
     }
 }
@@ -327,6 +340,7 @@ impl SslPair {
     fn new(client_context: &SslContext, server_context: &SslContext) -> Self {
         let client = SslHandle::new(client_context);
         let server = SslHandle::new(server_context);
+        // SAFETY: Both newly allocated SSL handles are live and have not started a handshake.
         unsafe {
             assert_eq!(ffi::SSL_set_connect_state(client.as_ptr()), 1);
             assert_eq!(ffi::SSL_set_accept_state(server.as_ptr()), 1);
@@ -335,10 +349,12 @@ impl SslPair {
         let mut client_bio = ptr::null_mut();
         let mut server_bio = ptr::null_mut();
         assert_eq!(
-            unsafe { ffi::BIO_new_bio_pair(&mut client_bio, 0, &mut server_bio, 0) },
+            // SAFETY: Both output pointers address writable local pointer slots, and success is checked before use.
+            unsafe { ffi::BIO_new_bio_pair(&raw mut client_bio, 0, &raw mut server_bio, 0) },
             1,
             "BIO_new_bio_pair failed",
         );
+        // SAFETY: The two SSL handles and newly allocated BIO pair are live; SSL_set_bio takes ownership of one reference when the read and write BIOs match.
         unsafe {
             // SSL_set_bio takes one reference when the read and write BIOs match.
             ffi::SSL_set_bio(client.as_ptr(), client_bio, client_bio);
@@ -376,28 +392,35 @@ fn fixture_c_string(name: &str) -> CString {
     CString::new(fixture_path(name).to_string_lossy().as_bytes()).unwrap()
 }
 
-fn ssl_failure(ssl: *mut ffi::SSL, result: i32) -> String {
-    let category = unsafe { ffi::SSL_get_error(ssl, result) };
+fn ssl_failure(ssl: &SslHandle, result: i32) -> String {
+    // SAFETY: All callers supply the live SSL and the result of its immediately preceding native operation.
+    let category = unsafe { ffi::SSL_get_error(ssl.as_ptr(), result) };
+    // SAFETY: ERR_get_error reads the calling thread’s native error queue and accepts no pointers.
     let packed_error = unsafe { ffi::ERR_get_error() };
     if packed_error == 0 {
         return format!("SSL operation failed with category {category}");
     }
 
     let mut buffer = [0 as c_char; 256];
+    // SAFETY: buffer is writable for its full length; the native formatter writes a terminated string.
     unsafe {
         ffi::ERR_error_string_n(packed_error, buffer.as_mut_ptr(), buffer.len());
     }
+    // SAFETY: The native formatter initialized a NUL-terminated string within the live buffer.
     let detail = unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy();
     format!("SSL operation failed with category {category}: {detail}")
 }
 
 fn assert_negotiated_cipher(cipher: &AddedCipher, ssl: &SslHandle) -> Result<(), String> {
+    // SAFETY: The SSL is live; its current cipher pointer is borrowed from the native connection.
     let negotiated = unsafe { ffi::SSL_get_current_cipher(ssl.as_ptr()) };
     if negotiated.is_null() {
         return Err("handshake completed without a cipher".to_owned());
     }
 
+    // SAFETY: The non-null cipher pointer is borrowed from the live SSL.
     let id = unsafe { ffi::SSL_CIPHER_get_protocol_id(negotiated) };
+    // SAFETY: The non-null cipher pointer is borrowed from the live SSL.
     let standard_name = unsafe { ffi::SSL_CIPHER_standard_name(negotiated) };
     if standard_name.is_null() {
         return Err(format!(
@@ -405,19 +428,20 @@ fn assert_negotiated_cipher(cipher: &AddedCipher, ssl: &SslHandle) -> Result<(),
             cipher.rule_name
         ));
     }
+    // SAFETY: The checked non-null native standard-name pointer refers to a NUL-terminated string.
     let standard_name = unsafe { CStr::from_ptr(standard_name) }.to_string_lossy();
 
     if id != cipher.id || standard_name != cipher.standard_name {
         return Err(format!(
-            "expected {} ({:#06x}), negotiated {} ({id:#06x})",
-            cipher.standard_name, cipher.id, standard_name,
+            "expected {} ({:#06x}), negotiated {standard_name} ({id:#06x})",
+            cipher.standard_name, cipher.id,
         ));
     }
     Ok(())
 }
 
 fn payload(len: usize) -> Vec<u8> {
-    (0..len).map(|index| (index % 251) as u8).collect()
+    (0_u8..251).cycle().take(len).collect()
 }
 
 fn cipher_ids_for_rule(rule: &str) -> Vec<u16> {
@@ -427,7 +451,7 @@ fn cipher_ids_for_rule(rule: &str) -> Vec<u16> {
         .ciphers()
         .expect("cipher rule produced no cipher stack")
         .iter()
-        .map(|cipher| cipher.protocol_id())
+        .map(crate::ssl::SslCipherRef::protocol_id)
         .collect::<Vec<_>>();
     ids.sort_unstable();
     ids
@@ -528,6 +552,7 @@ fn boringssl_patch_dhe_ciphers_report_complete_metadata() {
     {
         let cipher = SslCipher::from_value(added.id)
             .unwrap_or_else(|| panic!("{} is missing", added.rule_name));
+        // SAFETY: The cipher is a live native cipher reference returned by SslCipher::from_value.
         let kx_nid = unsafe { ffi::SSL_CIPHER_get_kx_nid(cipher.as_ptr()) };
         assert_ne!(kx_nid, 0, "{} has no key-exchange NID", added.rule_name);
         assert_eq!(
@@ -547,9 +572,12 @@ fn boringssl_patch_dhe_ciphers_report_complete_metadata() {
             added.rule_name,
         );
 
+        // SAFETY: The cipher is a live native cipher reference returned by SslCipher::from_value.
         let kx_name = unsafe { ffi::SSL_CIPHER_get_kx_name(cipher.as_ptr()) };
         assert!(!kx_name.is_null());
-        assert_eq!(unsafe { CStr::from_ptr(kx_name) }.to_bytes(), b"DHE_RSA");
+        // SAFETY: The checked non-null native key-exchange name is a NUL-terminated string.
+        let kx_name = unsafe { CStr::from_ptr(kx_name) }.to_bytes();
+        assert_eq!(kx_name, b"DHE_RSA");
 
         let description = cipher
             .description()
@@ -646,6 +674,7 @@ fn negotiate_with_openssl(addr: std::net::SocketAddr, cipher: &AddedCipher) -> R
 
     let context = SslContext::client(cipher);
     let ssl = SslHandle::new(&context);
+    // SAFETY: The new SSL is live; stream owns the connected file descriptor throughout SSL use.
     unsafe {
         if ffi::SSL_set_connect_state(ssl.as_ptr()) != 1 {
             return Err("SSL_set_connect_state failed".to_owned());
@@ -655,9 +684,10 @@ fn negotiate_with_openssl(addr: std::net::SocketAddr, cipher: &AddedCipher) -> R
         }
     }
 
+    // SAFETY: The SSL is configured for a client handshake and its socket remains open.
     let result = unsafe { ffi::SSL_connect(ssl.as_ptr()) };
     if result != 1 {
-        return Err(ssl_failure(ssl.as_ptr(), result));
+        return Err(ssl_failure(&ssl, result));
     }
     assert_negotiated_cipher(cipher, &ssl)?;
 

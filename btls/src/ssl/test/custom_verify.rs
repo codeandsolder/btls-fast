@@ -67,7 +67,7 @@ fn untrusted_with_set_cert() {
             let cert = ssl.peer_certificate().unwrap();
             let cert_chain = ssl.peer_cert_chain().unwrap();
 
-            assert_eq!(store.objects_len(), 0);
+            assert_eq!(store.objects().unwrap().len(), 0);
 
             X509StoreContext::new()
                 .unwrap()
@@ -98,7 +98,7 @@ fn trusted_with_set_cert() {
             let cert = ssl.peer_certificate().unwrap();
             let cert_chain = ssl.peer_cert_chain().unwrap();
 
-            assert_eq!(store.objects_len(), 1);
+            assert_eq!(store.objects().unwrap().len(), 1);
 
             X509StoreContext::new()
                 .unwrap()
@@ -153,11 +153,10 @@ fn trusted_callback_override_bad() {
     client.connect_err();
 }
 
-fn check_peer_digest(ssl: &mut SslRef) -> Result<(), SslVerifyError> {
+fn check_peer_digest(ssl: &SslRef) {
     let cert = ssl.peer_certificate().unwrap();
     let digest = cert.digest(MessageDigest::sha1()).unwrap();
     assert_eq!(hex::encode(digest), super::TEST_CERT_DIGEST);
-    Ok(())
 }
 
 #[test]
@@ -175,7 +174,8 @@ fn callback() {
         .ctx()
         .set_custom_verify_callback(SslVerifyMode::PEER, |ssl| {
             CALLED_BACK.store(true, Ordering::SeqCst);
-            check_peer_digest(ssl)
+            check_peer_digest(ssl);
+            Ok(())
         })
         .unwrap();
     client.connect();
@@ -197,7 +197,8 @@ fn ssl_callback() {
         .ssl()
         .set_custom_verify_callback(SslVerifyMode::PEER, |ssl| {
             CALLED_BACK.store(true, Ordering::SeqCst);
-            check_peer_digest(ssl)
+            check_peer_digest(ssl);
+            Ok(())
         })
         .unwrap();
     client.connect();
@@ -240,6 +241,7 @@ fn both_callback() {
 
 #[test]
 fn retry() {
+    static CALLED_BACK: AtomicBool = AtomicBool::new(false);
     let mut server = Server::builder();
 
     server.err_cb(|err| {
@@ -255,7 +257,6 @@ fn retry() {
 
     let server = server.build();
     let mut client = server.client();
-    static CALLED_BACK: AtomicBool = AtomicBool::new(false);
 
     client
         .ctx()
@@ -353,7 +354,8 @@ fn clearing_custom_verifiers_restores_native_verification() {
     client
         .ctx()
         .set_custom_verify_callback(SslVerifyMode::PEER, move |_| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
             Ok(())
         })
         .unwrap();
@@ -370,7 +372,8 @@ fn clearing_custom_verifiers_restores_native_verification() {
     cleared
         .ssl()
         .set_custom_verify_callback(SslVerifyMode::PEER, move |_| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
             Ok(())
         })
         .unwrap();
@@ -409,8 +412,10 @@ fn clearing_pending_custom_verifier_drops_future_before_handshake_resumes() {
         .set_async_custom_verify_callback(SslVerifyMode::PEER, move |_| {
             let token = Arc::clone(&captured);
             Ok(Box::pin(async move {
-                let _keep = token;
-                std::future::pending::<Result<BoxCustomVerifyFinish, SslAlert>>().await
+                let result =
+                    std::future::pending::<Result<BoxCustomVerifyFinish, SslAlert>>().await;
+                drop(token);
+                result
             }))
         })
         .unwrap();
@@ -447,7 +452,8 @@ fn copied_custom_verifier_survives_context_switch() {
         move |ssl| {
             called.store(true, Ordering::SeqCst);
             if accept {
-                check_peer_digest(ssl)
+                check_peer_digest(ssl);
+                Ok(())
             } else {
                 Err(SslVerifyError::Invalid(SslAlert::CERTIFICATE_UNKNOWN))
             }

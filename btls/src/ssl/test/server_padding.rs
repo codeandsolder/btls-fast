@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use crate::ssl::test::server::Server;
 use crate::ssl::{ExtensionType, SslVersion};
 
-/// Returns the client's server_padding extension and whether it received the padding.
+/// Returns the client's `server_padding` extension and whether it received the padding.
 fn handshake(request: Option<u16>, server_enabled: bool) -> (Option<Vec<u8>>, bool) {
     let (captured_tx, captured_rx) = mpsc::channel();
     let mut server = Server::builder();

@@ -342,6 +342,6 @@ mod tests {
         let mut iter = stack.into_iter();
         assert_eq!(iter.next_back().unwrap().as_ptr(), cert.as_ptr());
         assert!(iter.next().is_none());
-        assert!(!cert.to_der().unwrap().is_empty());
+        assert_ne!(cert.to_der().unwrap(), [] as [u8; 0]);
     }
 }

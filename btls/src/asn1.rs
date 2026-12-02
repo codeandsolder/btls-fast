@@ -845,18 +845,18 @@ mod tests {
         assert_eq!(value.as_utf8().unwrap(), "alpha\0omega");
     }
 
-    /// Tests conversion between BigNum and Asn1Integer.
+    /// Tests conversion between `BigNum` and `Asn1Integer`.
     #[test]
     fn bn_cvt() {
-        fn roundtrip(bn: BigNum) {
-            let large = Asn1Integer::from_bn(&bn).unwrap();
-            assert_eq!(large.to_bn().unwrap(), bn);
+        fn roundtrip(bn: &BigNum) {
+            let large = Asn1Integer::from_bn(bn).unwrap();
+            assert_eq!(&large.to_bn().unwrap(), bn);
         }
 
-        roundtrip(BigNum::from_dec_str("1000000000000000000000000000000000").unwrap());
-        roundtrip(-BigNum::from_dec_str("1000000000000000000000000000000000").unwrap());
-        roundtrip(BigNum::from_u32(1234).unwrap());
-        roundtrip(-BigNum::from_u32(1234).unwrap());
+        roundtrip(&BigNum::from_dec_str("1000000000000000000000000000000000").unwrap());
+        roundtrip(&-BigNum::from_dec_str("1000000000000000000000000000000000").unwrap());
+        roundtrip(&BigNum::from_u32(1234).unwrap());
+        roundtrip(&-BigNum::from_u32(1234).unwrap());
     }
 
     #[test]
@@ -1006,7 +1006,7 @@ mod tests {
     #[test]
     fn integer_to_owned() {
         let bn = BigNum::from_dec_str("1234567890").unwrap();
-        let orig = Asn1Integer::from_bn(&bn).unwrap();
+        let orig = Asn1Integer::from_bn(bn).unwrap();
         let copy = orig.clone();
         assert!(
             orig == copy,
@@ -1032,7 +1032,7 @@ mod tests {
         ];
         for &(value, expected) in cases {
             let bn = BigNum::from_dec_str(value).unwrap();
-            let integer = Asn1Integer::from_bn(&bn).unwrap();
+            let integer = Asn1Integer::from_bn(bn).unwrap();
             assert_eq!(integer.to_der_contents().unwrap(), expected, "{value}");
         }
     }

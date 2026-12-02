@@ -44,7 +44,7 @@ fn singleton_context_callbacks_release_replaced_closures() {
     macro_rules! replace_callback {
         ($setter:ident, |$($arg:pat_param),*| $result:expr) => {{
             let captured = Arc::clone(&token);
-            ctx.$setter(move |$($arg),*| { let _keep = &captured; $result }).unwrap();
+            ctx.$setter(move |$($arg),*| { std::hint::black_box(&captured); $result }).unwrap();
             assert_eq!(Arc::strong_count(&token), 2);
             ctx.$setter(|$($arg),*| $result).unwrap();
             assert_eq!(Arc::strong_count(&token), 1);
@@ -153,6 +153,7 @@ fn raw_native_contexts_and_connections_have_authoritative_capabilities() {
     assert!(context.ctx.has_x509_support());
     context.set_verify_mode(SslVerifyMode::PEER).unwrap();
     let context = context.build();
+    // SAFETY: The context is live; SSL_new returns an owned reference, checked for null before transferring it into Ssl.
     let mut ssl = unsafe {
         let ptr = crate::cvt_p(crate::ffi::SSL_new(context.as_ptr())).unwrap();
         Ssl::from_ptr(ptr)
@@ -529,7 +530,7 @@ fn test_alpn_server_select_none() {
 fn tls_configuration_rejects_invalid_wire_lengths() {
     let mut context = SslContext::builder(SslMethod::tls()).unwrap();
     let mut oversized = vec![b'x'; 65_536];
-    for entry in oversized.chunks_exact_mut(256) {
+    for entry in oversized.as_chunks_mut::<256>().0 {
         entry[0] = 255;
     }
     context.set_alpn_protos(b"\x02h2").unwrap();
@@ -555,13 +556,18 @@ fn tls_configuration_rejects_invalid_wire_lengths() {
 fn application_settings() {
     const SETTINGS: &[u8] = b"\x00\x03\x00\x00\x00\x64";
 
-    /// Returns the ALPS values the client and the server received; `server` is `None` when the
-    /// server does not enable ALPS, which it does from its ALPN select callback.
-    /// `new_codepoint` selects the client's and the server's ALPS codepoint.
+    /// Distinguishes disabled ALPS from enabled ALPS with empty or explicit settings.
+    enum ServerAlps {
+        Disabled,
+        Enabled(Option<&'static [u8]>),
+    }
+
+    /// Returns the ALPS values received by each peer.
+    /// `new_codepoint` selects the client's and server's ALPS codepoint.
     fn handshake(
         new_codepoint: [bool; 2],
         client: Option<&'static [u8]>,
-        server: Option<Option<&'static [u8]>>,
+        server: ServerAlps,
     ) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut builder = Server::builder();
@@ -570,7 +576,7 @@ fn application_settings() {
             .set_alpn_select_callback(move |ssl, client| {
                 let proto =
                     ssl::select_next_proto(b"\x02h2", client).ok_or(ssl::AlpnError::NOACK)?;
-                if let Some(settings) = server {
+                if let ServerAlps::Enabled(settings) = server {
                     ssl.add_application_settings(proto, settings).unwrap();
                 }
                 Ok(proto)
@@ -602,24 +608,35 @@ fn application_settings() {
     let empty = Some(Vec::new());
     for codepoint in [true, false] {
         assert_eq!(
-            handshake([codepoint; 2], Some(SETTINGS), Some(Some(SETTINGS))),
+            handshake(
+                [codepoint; 2],
+                Some(SETTINGS),
+                ServerAlps::Enabled(Some(SETTINGS))
+            ),
             (some.clone(), some.clone())
         );
     }
     // ALPS is not negotiated when the codepoints differ.
     assert_eq!(
-        handshake([true, false], Some(SETTINGS), Some(Some(SETTINGS))),
+        handshake(
+            [true, false],
+            Some(SETTINGS),
+            ServerAlps::Enabled(Some(SETTINGS))
+        ),
         (None, None)
     );
     assert_eq!(
-        handshake([true; 2], None, Some(Some(SETTINGS))),
+        handshake([true; 2], None, ServerAlps::Enabled(Some(SETTINGS))),
         (some, empty.clone())
     );
     assert_eq!(
-        handshake([true; 2], Some(b""), Some(None)),
+        handshake([true; 2], Some(b""), ServerAlps::Enabled(None)),
         (empty.clone(), empty)
     );
-    assert_eq!(handshake([true; 2], Some(SETTINGS), None), (None, None));
+    assert_eq!(
+        handshake([true; 2], Some(SETTINGS), ServerAlps::Disabled),
+        (None, None)
+    );
 }
 
 #[test]
@@ -695,26 +712,26 @@ fn test_mutable_store() {
         .unwrap()
         .add_cert(cert.clone())
         .unwrap();
-    assert_eq!(1, ctx.cert_store().unwrap().objects_len());
+    assert_eq!(1, ctx.cert_store().unwrap().objects().unwrap().len());
 
     ctx.set_cert_store_builder(X509StoreBuilder::new().unwrap())
         .unwrap();
-    assert_eq!(0, ctx.cert_store().unwrap().objects_len());
+    assert_eq!(0, ctx.cert_store().unwrap().objects().unwrap().len());
 
     ctx.cert_store_mut()
         .unwrap()
         .add_cert(cert.clone())
         .unwrap();
-    assert_eq!(1, ctx.cert_store().unwrap().objects_len());
+    assert_eq!(1, ctx.cert_store().unwrap().objects().unwrap().len());
 
     let mut new_store = X509StoreBuilder::new().unwrap();
     new_store.add_cert(&cert).unwrap();
     new_store.add_cert(&cert2).unwrap();
     let new_store = new_store.build();
-    assert_eq!(2, new_store.objects_len());
+    assert_eq!(2, new_store.objects().unwrap().len());
 
     ctx.set_cert_store(new_store.clone()).unwrap();
-    assert_eq!(2, ctx.cert_store().unwrap().objects_len());
+    assert_eq!(2, ctx.cert_store().unwrap().objects().unwrap().len());
     assert!(std::ptr::eq(
         new_store.as_ptr(),
         ctx.cert_store().unwrap().as_ptr()
@@ -727,7 +744,7 @@ fn test_mutable_store() {
     ));
 
     drop(new_store);
-    assert_eq!(2, ctx.cert_store().unwrap().objects_len());
+    assert_eq!(2, ctx.cert_store().unwrap().objects().unwrap().len());
 }
 
 #[test]
@@ -735,7 +752,7 @@ fn shared_store_must_not_be_mutated() {
     let mut ctx = SslContext::builder(SslMethod::tls()).unwrap();
 
     let shared = X509StoreBuilder::new().unwrap().build();
-    ctx.set_cert_store(shared.clone()).unwrap();
+    ctx.set_cert_store(shared).unwrap();
     assert!(ctx.cert_store_mut().is_err());
 }
 
@@ -884,13 +901,13 @@ fn test_io_retry() {
     let mut s = match Ssl::new(&ctx.build()).unwrap().connect(stream) {
         Ok(mut s) => return s.read_exact(&mut [0]).unwrap(),
         Err(HandshakeError::WouldBlock(s)) => s,
-        Err(_) => panic!("should not fail on setup"),
+        Err(error) => panic!("should not fail on setup: {error}"),
     };
     loop {
         match s.handshake() {
             Ok(mut s) => return s.read_exact(&mut [0]).unwrap(),
             Err(HandshakeError::WouldBlock(mid_s)) => s = mid_s,
-            Err(_) => panic!("should not fail on handshake"),
+            Err(error) => panic!("should not fail on handshake: {error}"),
         }
     }
 }
@@ -1009,9 +1026,8 @@ fn default_verify_paths() {
     ctx.set_default_verify_paths().unwrap();
     ctx.set_verify_mode(SslVerifyMode::PEER).unwrap();
     let ctx = ctx.build();
-    let s = match TcpStream::connect("google.com:443") {
-        Ok(s) => s,
-        Err(_) => return,
+    let Ok(s) = TcpStream::connect("google.com:443") else {
+        return;
     };
     let mut ssl = Ssl::new(&ctx).unwrap();
     ssl.set_hostname("google.com").unwrap();
@@ -1446,7 +1462,7 @@ fn cipher_rules_reject_invalid_configuration_without_replacing_current_list() {
             .ciphers()
             .unwrap()
             .iter()
-            .map(|cipher| cipher.protocol_id())
+            .map(crate::ssl::SslCipherRef::protocol_id)
             .collect();
         assert_eq!(configured, expected, "{rule}");
     }
@@ -1479,7 +1495,7 @@ fn handshake_role_is_immutable_and_wrong_role_calls_do_not_drive_io() {
             stream.accept().unwrap_err()
         };
         assert_eq!(error.code(), ssl::ErrorCode::SSL);
-        assert!(stream.get_ref().get_ref().is_empty());
+        assert_eq!(stream.get_ref().get_ref().as_slice(), &[] as &[u8]);
         assert_eq!(stream.ssl().is_server(), server);
 
         let mut ssl = Ssl::new(&context).unwrap();
@@ -1855,9 +1871,9 @@ fn test_get_ciphers() {
         .ciphers()
         .unwrap()
         .into_iter()
-        .map(|v| v.name())
+        .map(crate::ssl::SslCipherRef::name)
         .collect();
-    assert!(!ctx_builder_ciphers.is_empty());
+    assert_ne!(ctx_builder_ciphers, [] as [Option<&str>; 0]);
     assert!(ctx_builder_ciphers.iter().all(Option::is_some));
 
     let ctx = ctx_builder.build();
@@ -1865,9 +1881,9 @@ fn test_get_ciphers() {
         .ciphers()
         .unwrap()
         .into_iter()
-        .map(|v| v.name())
+        .map(crate::ssl::SslCipherRef::name)
         .collect();
-    assert!(!ctx_ciphers.is_empty());
+    assert_ne!(ctx_ciphers, [] as [Option<&str>; 0]);
     assert!(ctx_ciphers.iter().all(Option::is_some));
 
     assert_eq!(ctx_builder_ciphers.len(), ctx_ciphers.len());
@@ -1877,7 +1893,7 @@ fn test_get_ciphers() {
     }
 }
 
-/// Whether BoringSSL sees AES hardware. CI masks AES-NI with `OPENSSL_ia32cap`
+/// Whether `BoringSSL` sees AES hardware. CI masks AES-NI with `OPENSSL_ia32cap`
 /// and sets `BTLS_TEST_NO_AES` to also cover the defaults chosen without it.
 fn has_aes_hardware() -> bool {
     // SAFETY: `EVP_has_aes_hardware` only reads CPU capabilities.
@@ -1901,8 +1917,11 @@ fn set_tls13_ciphers_orders_offer_and_selection() {
     let tls13_offer = |hello: &ssl::ClientHello<'_>| {
         hello
             .ciphers()
-            .chunks_exact(2)
-            .map(|id| u16::from_be_bytes([id[0], id[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_be_bytes)
             .filter(|id| (0x1301..=0x1303).contains(id))
             .collect::<Vec<_>>()
     };

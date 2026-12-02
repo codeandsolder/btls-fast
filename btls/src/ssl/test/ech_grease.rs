@@ -51,11 +51,14 @@ unsafe extern "C" fn capture_message(
     arg: *mut c_void,
 ) {
     if write == 1 && content_type == ffi::SSL3_RT_HANDSHAKE as libc::c_int && len >= 4 {
+        // SAFETY: The native message callback supplies a readable data buffer of len bytes for this invocation.
         let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
-        if bytes[0] == ffi::SSL3_MT_CLIENT_HELLO as u8 {
+        if i32::from(bytes[0]) == ffi::SSL3_MT_CLIENT_HELLO {
+            // SAFETY: The synchronous handshake installs a unique live Capture as its callback argument and clears the callback before that storage is released.
             let capture = unsafe { &mut *arg.cast::<Capture>() };
             capture.messages.push(bytes.to_vec());
             if let Some(enabled) = capture.enable_after_first.take() {
+                // SAFETY: The callback receives the live SSL for this handshake; the setter changes its GREASE flag.
                 unsafe { ffi::SSL_set_enable_ech_grease(ssl, enabled.into()) };
             }
         }
@@ -122,6 +125,7 @@ fn connect_and_capture(
         enable_after_first,
         ..Capture::default()
     };
+    // SAFETY: The builder owns a live SSL. The stack Capture stays at this address through connect and callback removal.
     unsafe {
         ffi::SSL_set_msg_callback(client.ssl().as_ptr(), Some(capture_message));
         ffi::SSL_set_msg_callback_arg(
@@ -130,6 +134,7 @@ fn connect_and_capture(
         );
     }
     let mut stream = client.connect();
+    // SAFETY: The connected stream owns the live SSL; clearing the callback prevents further access to Capture.
     unsafe {
         ffi::SSL_set_msg_callback(stream.ssl().as_ptr(), None);
     }
@@ -170,11 +175,9 @@ fn ech_callback_does_not_add_grease_after_hrr() {
             assert_eq!(ech(&messages[0]), ech(&messages[1]));
         } else {
             for message in messages {
-                assert!(
-                    !extensions(&message)
-                        .iter()
-                        .any(|(id, _)| { *id == ffi::TLSEXT_TYPE_encrypted_client_hello as u16 })
-                );
+                assert!(!extensions(&message).iter().any(|(id, _)| {
+                    *id == crate::native_u16(ffi::TLSEXT_TYPE_encrypted_client_hello)
+                }));
             }
         }
     }
@@ -183,7 +186,7 @@ fn ech_callback_does_not_add_grease_after_hrr() {
 fn ech(hello: &[u8]) -> Vec<u8> {
     extensions(hello)
         .into_iter()
-        .find(|(id, _)| *id == ffi::TLSEXT_TYPE_encrypted_client_hello as u16)
+        .find(|(id, _)| *id == crate::native_u16(ffi::TLSEXT_TYPE_encrypted_client_hello))
         .unwrap()
         .1
 }
@@ -227,7 +230,7 @@ fn ech_callback_fixed_lengths_and_order() {
             extensions(hello)
                 .into_iter()
                 .map(|(id, _)| id)
-                .filter(|id| *id != ffi::TLSEXT_TYPE_padding as u16)
+                .filter(|id| *id != crate::native_u16(ffi::TLSEXT_TYPE_padding))
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(&messages[0]), ids(&baseline[0]));
@@ -254,8 +257,10 @@ fn ech_policy_callback_metadata_and_hrr_reuse() {
                 assert_eq!(info.aead_overhead(), 16);
                 assert!(
                     info.cipher_suites()
-                        .chunks_exact(2)
-                        .any(|id| id == [0x13, 0x01])
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .any(|id| *id == [0x13, 0x01])
                 );
                 assert!(
                     info.extensions()
@@ -475,7 +480,8 @@ fn ech_policy_callback_ownership() {
     let captured = Arc::clone(&marker);
     context
         .set_ech_grease_callback(move |_, info| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
             Ok(parameters(info, 239))
         })
         .unwrap();
@@ -487,7 +493,8 @@ fn ech_policy_callback_ownership() {
     let captured = Arc::clone(&marker);
     context
         .set_ech_grease_callback(move |_, info| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
             Ok(parameters(info, 239))
         })
         .unwrap();
@@ -497,7 +504,8 @@ fn ech_policy_callback_ownership() {
     let install = |ssl: &mut SslRef| {
         let captured = Arc::clone(&marker);
         ssl.set_ech_grease_callback(move |_, info| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
             Ok(parameters(info, 239))
         })
         .unwrap();
@@ -509,7 +517,8 @@ fn ech_policy_callback_ownership() {
     let other = Arc::new(());
     let captured = Arc::clone(&other);
     ssl.set_ech_grease_callback(move |_, info| {
-        let _keep = &captured;
+        // Retain the captured Arc until this callback is dropped.
+        std::hint::black_box(&captured);
         Ok(parameters(info, 240))
     })
     .unwrap();
@@ -685,7 +694,7 @@ fn ech_policy_accounts_for_record_size_limit() {
         let (metadata, message_length) = observed.lock().unwrap().take().unwrap();
         assert_eq!(
             wire.last().unwrap().0,
-            ffi::TLSEXT_TYPE_encrypted_client_hello as u16
+            crate::native_u16(ffi::TLSEXT_TYPE_encrypted_client_hello)
         );
         assert_eq!(
             metadata,
@@ -696,7 +705,7 @@ fn ech_policy_accounts_for_record_size_limit() {
         );
         let rsl = wire
             .iter()
-            .find(|(id, _)| *id == ffi::TLSEXT_TYPE_record_size_limit as u16);
+            .find(|(id, _)| *id == crate::native_u16(ffi::TLSEXT_TYPE_record_size_limit));
         assert_eq!(
             rsl.map(|(_, body)| body.as_slice()),
             (limit != 0).then_some(limit.to_be_bytes().as_slice())
@@ -834,7 +843,7 @@ impl NssVector {
             has_server_name: self.server_name_length.is_some().into(),
             is_dtls: 0,
             is_quic: 0,
-            default_aead_id: ffi::EVP_HPKE_AES_128_GCM as u16,
+            default_aead_id: crate::native_u16(ffi::EVP_HPKE_AES_128_GCM),
             aead_overhead: 16,
             max_payload_length: 4096,
             message_length: 0,
@@ -917,15 +926,15 @@ fn ech_nss_historical_payload_lengths() {
     let mut resumed = firefox_tcp(19);
     resumed
         .extensions
-        .push(ext(ffi::TLSEXT_TYPE_early_data as u16, 0));
+        .push(ext(crate::native_u16(ffi::TLSEXT_TYPE_early_data), 0));
     resumed.psk_extension_length = 107;
     let mut quic = firefox_quic(19);
     quic.extensions
-        .retain(|ext| ext.type_ != ffi::TLSEXT_TYPE_record_size_limit as u16);
+        .retain(|ext| ext.type_ != crate::native_u16(ffi::TLSEXT_TYPE_record_size_limit));
     let mut resumed_quic = firefox_quic(19);
     resumed_quic
         .extensions
-        .push(ext(ffi::TLSEXT_TYPE_early_data as u16, 0));
+        .push(ext(crate::native_u16(ffi::TLSEXT_TYPE_early_data), 0));
     resumed_quic.psk_extension_length = 123;
     let mut quic_literal = firefox_quic(0);
     quic_literal.extensions.remove(0);
@@ -988,6 +997,23 @@ fn ech_nss_historical_rounding_boundaries() {
             "max_name_len={max_name}",
         );
     }
+}
+
+fn verify_firefox_padding(messages: &[Vec<u8>], body: &[u8]) -> Result<(), &'static str> {
+    for message in messages {
+        assert_eq!(ech(message), body);
+        let wire = extensions(message);
+        let position = wire
+            .iter()
+            .position(|(id, _)| *id == crate::native_u16(ffi::TLSEXT_TYPE_encrypted_client_hello))
+            .ok_or("missing ECH extension")?;
+        assert!(
+            wire[position + 1..]
+                .iter()
+                .all(|(id, _)| *id == crate::native_u16(ffi::TLSEXT_TYPE_padding))
+        );
+    }
+    Ok(())
 }
 
 // Copy this callback body into a per-connection policy. host_len must come
@@ -1081,19 +1107,7 @@ fn ech_firefox_policy_matches_live_client_hello() {
                 assert_eq!(&body[ECH_ENC_OFFSET - 2..ECH_ENC_OFFSET], &[0, 32]);
                 let aead = u16::from_be_bytes([body[ECH_AEAD_OFFSET], body[ECH_AEAD_OFFSET + 1]]);
                 assert!([1, 3].contains(&aead));
-                for message in &messages {
-                    assert_eq!(ech(message), body);
-                    let wire = extensions(message);
-                    let position = wire
-                        .iter()
-                        .position(|(id, _)| *id == ffi::TLSEXT_TYPE_encrypted_client_hello as u16)
-                        .unwrap();
-                    assert!(
-                        wire[position + 1..]
-                            .iter()
-                            .all(|(id, _)| *id == ffi::TLSEXT_TYPE_padding as u16)
-                    );
-                }
+                verify_firefox_padding(&messages, &body).unwrap();
             }
         }
         // This profile's 120-byte name crosses one more padding block. A
@@ -1292,10 +1306,12 @@ fn ech_policy_resumption_preserves_psk_binder() {
     let session = sessions.lock().unwrap().pop().unwrap();
     let mut second = client.builder();
     // The session came from the same context, before this handshake starts.
+    // SAFETY: The session was issued by the same test server and client context, with unchanged authentication policy, before the next handshake.
     unsafe { second.ssl().set_session(&session).unwrap() };
     second.ssl().set_enable_ech_grease(true).unwrap();
     second.ssl().set_hostname("localhost").unwrap();
     let mut capture = Capture::default();
+    // SAFETY: The builder owns the SSL, and Capture is live for the synchronous handshake until callback removal.
     unsafe {
         ffi::SSL_set_msg_callback(second.ssl().as_ptr(), Some(capture_message));
         ffi::SSL_set_msg_callback_arg(
@@ -1304,6 +1320,7 @@ fn ech_policy_resumption_preserves_psk_binder() {
         );
     }
     let stream = second.connect();
+    // SAFETY: The connected stream owns the live SSL; remove the callback before Capture leaves scope.
     unsafe { ffi::SSL_set_msg_callback(stream.ssl().as_ptr(), None) };
     assert!(stream.ssl().session_reused());
     assert_eq!(called.load(Ordering::SeqCst), 2);
@@ -1313,7 +1330,7 @@ fn ech_policy_resumption_preserves_psk_binder() {
     let hello = &capture.messages[0];
     let (_, psk) = extensions(hello)
         .into_iter()
-        .find(|(id, _)| *id == ffi::TLSEXT_TYPE_pre_shared_key as u16)
+        .find(|(id, _)| *id == crate::native_u16(ffi::TLSEXT_TYPE_pre_shared_key))
         .unwrap();
     assert_eq!(psk.len(), psk_length);
     assert_eq!(hello.len(), message_length + payload_length + 4);

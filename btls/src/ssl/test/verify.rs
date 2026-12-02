@@ -168,7 +168,8 @@ fn mode_changes_preserve_verifier_and_explicit_clear_removes_it() {
     client
         .ctx()
         .set_verify_callback(SslVerifyMode::PEER, move |_, _| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
             true
         })
         .unwrap();
@@ -193,7 +194,8 @@ fn mode_changes_preserve_verifier_and_explicit_clear_removes_it() {
     overridden
         .ssl()
         .set_verify_callback(SslVerifyMode::PEER, move |_, _| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
             false
         })
         .unwrap();
@@ -225,7 +227,7 @@ fn mode_changes_preserve_verifier_and_explicit_clear_removes_it() {
 }
 
 /// Verifies that an RSA leaf certificate whose keyUsage extension lacks the
-/// bit required by the negotiated cipher suite is rejected when BoringSSL
+/// bit required by the negotiated cipher suite is rejected when `BoringSSL`
 /// enforces RSA keyUsage and accepted when enforcement is relaxed.
 ///
 /// The test certificates live in `btls/test/rsa-key-usage-relaxed*.pem` and

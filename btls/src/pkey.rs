@@ -981,9 +981,8 @@ mod tests {
                 let mut der = SecretBytes::zeroed(bytes.len() + usize::from(trailing)).unwrap();
                 der[..bytes.len()].copy_from_slice(bytes);
                 let bio = crate::bio::MemBio::new().unwrap();
-                // SAFETY: the live BIO, NUL-terminated label/header and
-                // initialized DER buffer survive the synchronous PEM writer.
                 assert!(
+                    // SAFETY: The live BIO, NUL-terminated label/header and initialized DER bytes remain valid for the synchronous PEM writer.
                     unsafe {
                         ffi::PEM_write_bio(
                             bio.as_ptr(),

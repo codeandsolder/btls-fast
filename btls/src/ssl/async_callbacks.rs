@@ -686,9 +686,15 @@ mod scope_tests {
     use crate::ssl::{SslContext, SslMethod};
     use std::task::Wake;
 
-    struct Noop;
-    impl Wake for Noop {
-        fn wake(self: Arc<Self>) {}
+    #[derive(Default)]
+    struct WakeProbe(std::sync::atomic::AtomicUsize);
+    impl Wake for WakeProbe {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     #[test]
@@ -798,8 +804,11 @@ mod scope_tests {
         let ctx = SslContext::builder(SslMethod::tls()).unwrap().build();
         let first = Ssl::new(&ctx).unwrap();
         let second = Ssl::new(&ctx).unwrap();
-        let outer = Waker::from(Arc::new(Noop));
-        let inner = Waker::from(Arc::new(Noop));
+        let outer_probe = Arc::new(WakeProbe::default());
+        let inner_probe = Arc::new(WakeProbe::default());
+        let outer = Waker::from(Arc::clone(&outer_probe));
+        let inner = Waker::from(Arc::clone(&inner_probe));
+        assert!(!outer.will_wake(&inner));
 
         with_task_waker(first.as_ptr(), &outer, || {
             assert!(callback_waker(&first).unwrap().will_wake(&outer));
@@ -807,6 +816,7 @@ mod scope_tests {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 with_task_waker(second.as_ptr(), &inner, || {
                     assert!(callback_waker(&second).unwrap().will_wake(&inner));
+                    callback_waker(&second).unwrap().wake_by_ref();
                     assert!(callback_waker(&first).is_none());
                     mark_pending(&second);
                     assert!(take_pending(&second, ErrorCode::PENDING_CERTIFICATE));
@@ -822,5 +832,7 @@ mod scope_tests {
             assert!(!take_pending(&first, ErrorCode::WANT_CERTIFICATE_VERIFY));
         });
         assert!(callback_waker(&first).is_none());
+        assert_eq!(outer_probe.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(inner_probe.0.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 }
