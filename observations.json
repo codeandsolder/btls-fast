@@ -1,11 +1,7 @@
 {
   "source": "0x676e67/btls:main",
-  "lastAttempt": 1796566269846,
+  "lastAttempt": 1796566271736,
   "observations": [
-    {
-      "sha": "d88da9f11b2cc0384aae816f4aab103b783ca336",
-      "firstObserved": 1795669281591
-    },
     {
       "sha": "bfa08724cc51908c0697129ae73951361ec1a662",
       "firstObserved": 1796272581571
