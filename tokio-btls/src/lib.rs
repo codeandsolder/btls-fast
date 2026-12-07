@@ -114,6 +114,8 @@ impl<S: AsyncRead + AsyncWrite> SslStream<S> {
 impl<S> SslStream<S> {
     #[inline]
     /// Returns a shared reference to the `Ssl` object associated with this stream.
+    ///
+    /// Its `pending()` does not count plaintext this stream holds for the next read.
     #[must_use = "Inspect the live SSL connection or its negotiated state."]
     pub fn ssl(&self) -> &SslRef {
         self.0.ssl()
@@ -134,7 +136,7 @@ impl<S> SslStream<S> {
     ///
     /// Reading from it directly skips ciphertext that has already been buffered, and its readiness
     /// (for example `readable()`) does not reflect that ciphertext. Flush before writing to it.
-    pub fn get_mut(&mut self) -> &mut S {
+    pub const fn get_mut(&mut self) -> &mut S {
         &mut self.0.get_mut().transport.stream
     }
 
@@ -143,7 +145,7 @@ impl<S> SslStream<S> {
     ///
     /// The same buffering caveats as [`get_mut`](Self::get_mut) apply.
     #[must_use = "Use the pinned transport to drive asynchronous I/O."]
-    pub fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut S> {
+    pub const fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut S> {
         // SAFETY: the stream is structurally pinned; it is never moved out of a pinned `SslStream`.
         unsafe { Pin::new_unchecked(&mut self.get_unchecked_mut().0.get_mut().transport.stream) }
     }
@@ -199,6 +201,9 @@ where
             }
             if let Some(end) = s.get_mut().read_end.take() {
                 return Poll::Ready(end);
+            }
+            if let Some(poll) = read::read_in_place(s, buf) {
+                return poll;
             }
             // SSL_read returns at most one record, so keep reading while buffered ciphertext can
             // fill the caller's buffer. An end or error met after taking plaintext is reported by
@@ -287,7 +292,10 @@ where
 
                 // Calling `SSL_shutdown` again would wait for the peer's close_notify, which is
                 // not required: https://www.rfc-editor.org/rfc/rfc8446#section-6.1
-                s.get_mut().shutdown_sent = true;
+                let wrapper = s.get_mut();
+                wrapper.shutdown_sent = true;
+                // A quiet shutdown closes the read side too.
+                wrapper.read_buf.ask_ssl();
                 Poll::Ready(Ok(()))
             }))?;
         }
