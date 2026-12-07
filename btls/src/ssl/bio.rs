@@ -379,20 +379,20 @@ mod tests {
 
     #[test]
     fn native_callbacks_reject_invalid_rust_counts() -> Result<(), ErrorStack> {
-        let (bio, method) = new(InvalidCount)?;
+        let (bio, method, mut state) = new(InvalidCount)?;
         let mut buf = [0x55_u8; 8];
         // SAFETY: new() created the matching BIO, the buffers are valid for
         // the supplied lengths, and all calls are exclusively sequenced.
         unsafe {
             assert_eq!(ffi::BIO_read(bio, buf.as_mut_ptr().cast(), 8), -1);
             assert_eq!(
-                take_error::<InvalidCount>(bio).map(|error| error.kind()),
+                state.as_mut().error.take().map(|error| error.kind()),
                 Some(io::ErrorKind::InvalidData)
             );
             assert_eq!(buf, [0; 8]);
             assert_eq!(ffi::BIO_write(bio, buf.as_ptr().cast(), 8), -1);
             assert_eq!(
-                take_error::<InvalidCount>(bio).map(|error| error.kind()),
+                state.as_mut().error.take().map(|error| error.kind()),
                 Some(io::ErrorKind::InvalidData)
             );
             ffi::BIO_free(bio);
@@ -427,7 +427,7 @@ mod tests {
                 Ok(())
             }
         }
-        let (bio, method) = new_uninit(Prefix(false))?;
+        let (bio, method, mut state) = new_uninit(Prefix(false))?;
         let mut buf = [0x55_u8; 8];
         // SAFETY: the BIO and destination are live, exclusively accessed,
         // and the method outlives the BIO.
@@ -437,7 +437,7 @@ mod tests {
             assert_eq!(&buf[3..], &[0x55; 5]);
             assert_eq!(ffi::BIO_read(bio, buf.as_mut_ptr().cast(), 8), -1);
             assert_eq!(
-                take_error::<Prefix>(bio).map(|e| e.kind()),
+                state.as_mut().error.take().map(|e| e.kind()),
                 Some(io::ErrorKind::WouldBlock)
             );
             assert_eq!(&buf[..3], b"abc");
@@ -450,12 +450,12 @@ mod tests {
 
     #[test]
     fn shared_bio_stream_borrows_can_coexist() -> Result<(), ErrorStack> {
-        let (bio, method) = new(io::Cursor::new(vec![1_u8, 2, 3]))?;
+        let (bio, method, state) = new(io::Cursor::new(vec![1_u8, 2, 3]))?;
         // SAFETY: This is the matching initialized BIO; both references are
         // shared and released before the BIO is freed.
         unsafe {
-            let first = get_ref::<io::Cursor<Vec<u8>>>(bio);
-            let second = get_ref::<io::Cursor<Vec<u8>>>(bio);
+            let first = &state.as_ref().stream;
+            let second = &state.as_ref().stream;
             assert_eq!(first.get_ref(), &[1, 2, 3]);
             assert!(ptr::eq(first, second));
             ffi::BIO_free(bio);
