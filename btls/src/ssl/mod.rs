@@ -4981,9 +4981,9 @@ impl SslRef {
                     self.as_ptr(),
                     buf.as_mut_ptr(),
                     buf.len(),
-                    &mut consumed,
-                    &mut out,
-                    &mut out_len,
+                    &raw mut consumed,
+                    &raw mut out,
+                    &raw mut out_len,
                 )
             };
             if res == R::ssl_open_app_data_partial {
@@ -6072,7 +6072,7 @@ impl<S> SslStream<S> {
         self.state_mut().error.take()
     }
 
-    fn state_mut(&mut self) -> &mut StreamState<S> {
+    const fn state_mut(&mut self) -> &mut StreamState<S> {
         // SAFETY: as in `state`, and `&mut self` makes the access unique.
         unsafe { self.state.as_mut() }
     }
