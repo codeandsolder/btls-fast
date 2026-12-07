@@ -8,7 +8,7 @@ use std::io;
 use std::io::prelude::*;
 use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::slice;
 
 use crate::error::ErrorStack;
@@ -93,18 +93,22 @@ impl Drop for BioMethod {
     }
 }
 
-pub fn new<S: Read + Write>(stream: S) -> Result<(*mut BIO, BioMethod), ErrorStack> {
+pub fn new<S: Read + Write>(
+    stream: S,
+) -> Result<(*mut BIO, BioMethod, NonNull<StreamState<S>>), ErrorStack> {
     new_with_read::<S>(stream, bread::<S>)
 }
 
-pub fn new_uninit<S: ReadUninit + Write>(stream: S) -> Result<(*mut BIO, BioMethod), ErrorStack> {
+pub fn new_uninit<S: ReadUninit + Write>(
+    stream: S,
+) -> Result<(*mut BIO, BioMethod, NonNull<StreamState<S>>), ErrorStack> {
     new_with_read::<S>(stream, bread_uninit::<S>)
 }
 
 fn new_with_read<S: Write>(
     stream: S,
     read: unsafe extern "C" fn(*mut BIO, *mut c_char, c_int) -> c_int,
-) -> Result<(*mut BIO, BioMethod), ErrorStack> {
+) -> Result<(*mut BIO, BioMethod, NonNull<StreamState<S>>), ErrorStack> {
     let method = BioMethod::new::<S>(read)?;
 
     let state = Box::new(StreamState {
@@ -116,39 +120,12 @@ fn new_with_read<S: Write>(
     // SAFETY: A new BIO receives exactly one owned StreamState<S>; method outlives it.
     unsafe {
         let bio = cvt_p(BIO_new(method.0))?;
-        BIO_set_data(bio, Box::into_raw(state).cast());
+        let state = NonNull::from(Box::leak(state));
+        BIO_set_data(bio, state.as_ptr().cast());
         BIO_set_init(bio, 1);
 
-        Ok((bio, method))
+        Ok((bio, method, state))
     }
-}
-
-pub unsafe fn take_error<S>(bio: *mut BIO) -> Option<io::Error> {
-    // SAFETY: The caller uniquely borrows the initialized owning SslStream<S>.
-    unsafe {
-        let state = state::<S>(bio);
-        state.error.take()
-    }
-}
-
-pub unsafe fn take_panic<S>(bio: *mut BIO) -> Option<Box<dyn Any + Send>> {
-    // SAFETY: The caller uniquely borrows the initialized owning SslStream<S>.
-    unsafe {
-        let state = state::<S>(bio);
-        state.panic.take()
-    }
-}
-
-pub unsafe fn get_ref<'a, S: 'a>(bio: *mut BIO) -> &'a S {
-    // SAFETY: The caller guarantees the data is a live StreamState<S> and
-    // its stream is shared-borrowable for 'a. Never manufacture an exclusive
-    // borrow here: multiple safe SslStream::get_ref calls can coexist.
-    unsafe { &(*state_ptr::<S>(bio)).stream }
-}
-
-pub unsafe fn get_mut<'a, S: 'a>(bio: *mut BIO) -> &'a mut S {
-    // SAFETY: The caller guarantees unique access to the initialized state for 'a.
-    unsafe { &mut state::<S>(bio).stream }
 }
 
 /// Detach the owned Rust state exactly once, before its BIO is freed.
