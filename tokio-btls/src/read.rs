@@ -9,7 +9,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use crate::{bio::StreamWrapper, transport::Transport};
 
 /// Capacity of the ciphertext read buffer, enough for a record header plus the largest
-/// ciphertext BoringSSL accepts (`SSL3_RT_MAX_ENCRYPTED_LENGTH`).
+/// ciphertext `BoringSSL` accepts (`SSL3_RT_MAX_ENCRYPTED_LENGTH`).
 ///
 /// Records are opened in place here, so one must fit whole. Reads through the BIO, which ask for
 /// headers and bodies separately, share one underlying read. Larger bursts take several refills.
@@ -29,7 +29,7 @@ thread_local! {
 /// refills it in place, and one that drains it hands it to [`SPARE`], so a connection that stops
 /// reading there, such as one returned to a pool, keeps none.
 #[derive(Default)]
-pub(crate) struct ReadBuffer {
+pub struct ReadBuffer {
     bytes: Vec<u8>,
     // The next ciphertext byte is `bytes[pos]`.
     pos: usize,
@@ -42,19 +42,19 @@ pub(crate) struct ReadBuffer {
 }
 
 /// Outcome of opening the next buffered record in place.
-pub(crate) enum Open {
+pub enum Open {
     /// A record was opened; its plaintext, if any, waits in the buffer.
     Record,
     /// No complete record is buffered; opening one needs the buffer to reach this length.
     Partial(usize),
-    /// BoringSSL declined; read through `SSL_read`.
+    /// `BoringSSL` declined; read through `SSL_read`.
     Declined,
 }
 
 impl ReadBuffer {
     /// Whether no ciphertext is waiting.
     #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.pos == self.bytes.len()
     }
 
@@ -109,7 +109,7 @@ impl ReadBuffer {
     /// `fill_partial` met.
     ///
     /// Maps the stream's `Poll::Pending` to `WouldBlock`; the stream registers the waker. Every
-    /// read delivers opened plaintext before BoringSSL reads again, so none is waiting here.
+    /// read delivers opened plaintext before `BoringSSL` reads again, so none is waiting here.
     fn fill<S>(&mut self, transport: &mut Transport<S>) -> io::Result<()>
     where
         S: AsyncRead,
@@ -126,10 +126,10 @@ impl ReadBuffer {
         Ok(())
     }
 
-    /// Makes the next `open` ask BoringSSL even with an empty buffer, after a call that may have
+    /// Makes the next `open` ask `BoringSSL` even with an empty buffer, after a call that may have
     /// changed what its read side reports.
     #[inline]
-    pub(crate) fn ask_ssl(&mut self) {
+    pub(crate) const fn ask_ssl(&mut self) {
         self.ssl_idle = false;
     }
 
@@ -149,7 +149,7 @@ impl ReadBuffer {
 
     /// Opens the next buffered record in place once its plaintext is delivered.
     ///
-    /// Without buffered ciphertext, BoringSSL is only asked while it may hold input of its own.
+    /// Without buffered ciphertext, `BoringSSL` is only asked while it may hold input of its own.
     #[inline]
     pub(crate) fn open(&mut self, ssl: &mut SslRef) -> Result<Open, ErrorStack> {
         debug_assert!(!self.has_plain(), "opening over undelivered plaintext");
@@ -260,7 +260,7 @@ impl Drop for RestoreReadBuffer<'_> {
 ///
 /// Like the `SSL_read` path, it keeps taking the records the transport has ready, and leaves an
 /// end or error met after taking plaintext for the next read.
-pub(crate) fn read_in_place<S>(
+pub fn read_in_place<S>(
     s: &mut SslStreamCore<StreamWrapper<S>>,
     buf: &mut ReadBuf<'_>,
 ) -> Option<Poll<io::Result<()>>>

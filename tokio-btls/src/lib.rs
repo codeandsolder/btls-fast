@@ -136,7 +136,7 @@ impl<S> SslStream<S> {
     ///
     /// Reading from it directly skips ciphertext that has already been buffered, and its readiness
     /// (for example `readable()`) does not reflect that ciphertext. Flush before writing to it.
-    pub fn get_mut(&mut self) -> &mut S {
+    pub const fn get_mut(&mut self) -> &mut S {
         &mut self.0.get_mut().transport.stream
     }
 
@@ -145,7 +145,7 @@ impl<S> SslStream<S> {
     ///
     /// The same buffering caveats as [`get_mut`](Self::get_mut) apply.
     #[must_use = "Use the pinned transport to drive asynchronous I/O."]
-    pub fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut S> {
+    pub const fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut S> {
         // SAFETY: the stream is structurally pinned; it is never moved out of a pinned `SslStream`.
         unsafe { Pin::new_unchecked(&mut self.get_unchecked_mut().0.get_mut().transport.stream) }
     }
