@@ -6068,7 +6068,7 @@ impl<S> SslStream<S> {
         }
     }
 
-    fn get_bio_error(&mut self) -> Option<io::Error> {
+    const fn get_bio_error(&mut self) -> Option<io::Error> {
         self.state_mut().error.take()
     }
 
@@ -6099,7 +6099,7 @@ impl<S> SslStream<S> {
     ///
     /// It is inadvisable to read from or write to the underlying stream as it
     /// will most likely corrupt the SSL session.
-    pub fn get_mut(&mut self) -> &mut S {
+    pub const fn get_mut(&mut self) -> &mut S {
         &mut self.state_mut().stream
     }
 
