@@ -5646,7 +5646,7 @@ impl<S> MidHandshakeSslStream<S> {
     }
 
     /// Returns a mutable reference to the inner stream.
-    pub fn get_mut(&mut self) -> &mut S {
+    pub const fn get_mut(&mut self) -> &mut S {
         self.stream.get_mut()
     }
 
