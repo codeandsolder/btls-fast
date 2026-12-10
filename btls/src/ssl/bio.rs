@@ -8,7 +8,7 @@ use std::io;
 use std::io::prelude::*;
 use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::slice;
 
 use crate::error::ErrorStack;
@@ -93,18 +93,22 @@ impl Drop for BioMethod {
     }
 }
 
-pub fn new<S: Read + Write>(stream: S) -> Result<(*mut BIO, BioMethod), ErrorStack> {
+pub fn new<S: Read + Write>(
+    stream: S,
+) -> Result<(*mut BIO, BioMethod, NonNull<StreamState<S>>), ErrorStack> {
     new_with_read::<S>(stream, bread::<S>)
 }
 
-pub fn new_uninit<S: ReadUninit + Write>(stream: S) -> Result<(*mut BIO, BioMethod), ErrorStack> {
+pub fn new_uninit<S: ReadUninit + Write>(
+    stream: S,
+) -> Result<(*mut BIO, BioMethod, NonNull<StreamState<S>>), ErrorStack> {
     new_with_read::<S>(stream, bread_uninit::<S>)
 }
 
 fn new_with_read<S: Write>(
     stream: S,
     read: unsafe extern "C" fn(*mut BIO, *mut c_char, c_int) -> c_int,
-) -> Result<(*mut BIO, BioMethod), ErrorStack> {
+) -> Result<(*mut BIO, BioMethod, NonNull<StreamState<S>>), ErrorStack> {
     let method = BioMethod::new::<S>(read)?;
 
     let state = Box::new(StreamState {
@@ -116,39 +120,12 @@ fn new_with_read<S: Write>(
     // SAFETY: A new BIO receives exactly one owned StreamState<S>; method outlives it.
     unsafe {
         let bio = cvt_p(BIO_new(method.0))?;
-        BIO_set_data(bio, Box::into_raw(state).cast());
+        let state = NonNull::from(Box::leak(state));
+        BIO_set_data(bio, state.as_ptr().cast());
         BIO_set_init(bio, 1);
 
-        Ok((bio, method))
+        Ok((bio, method, state))
     }
-}
-
-pub unsafe fn take_error<S>(bio: *mut BIO) -> Option<io::Error> {
-    // SAFETY: The caller uniquely borrows the initialized owning SslStream<S>.
-    unsafe {
-        let state = state::<S>(bio);
-        state.error.take()
-    }
-}
-
-pub unsafe fn take_panic<S>(bio: *mut BIO) -> Option<Box<dyn Any + Send>> {
-    // SAFETY: The caller uniquely borrows the initialized owning SslStream<S>.
-    unsafe {
-        let state = state::<S>(bio);
-        state.panic.take()
-    }
-}
-
-pub unsafe fn get_ref<'a, S: 'a>(bio: *mut BIO) -> &'a S {
-    // SAFETY: The caller guarantees the data is a live StreamState<S> and
-    // its stream is shared-borrowable for 'a. Never manufacture an exclusive
-    // borrow here: multiple safe SslStream::get_ref calls can coexist.
-    unsafe { &(*state_ptr::<S>(bio)).stream }
-}
-
-pub unsafe fn get_mut<'a, S: 'a>(bio: *mut BIO) -> &'a mut S {
-    // SAFETY: The caller guarantees unique access to the initialized state for 'a.
-    unsafe { &mut state::<S>(bio).stream }
 }
 
 /// Detach the owned Rust state exactly once, before its BIO is freed.
@@ -402,20 +379,20 @@ mod tests {
 
     #[test]
     fn native_callbacks_reject_invalid_rust_counts() -> Result<(), ErrorStack> {
-        let (bio, method) = new(InvalidCount)?;
+        let (bio, method, mut state) = new(InvalidCount)?;
         let mut buf = [0x55_u8; 8];
         // SAFETY: new() created the matching BIO, the buffers are valid for
         // the supplied lengths, and all calls are exclusively sequenced.
         unsafe {
             assert_eq!(ffi::BIO_read(bio, buf.as_mut_ptr().cast(), 8), -1);
             assert_eq!(
-                take_error::<InvalidCount>(bio).map(|error| error.kind()),
+                state.as_mut().error.take().map(|error| error.kind()),
                 Some(io::ErrorKind::InvalidData)
             );
             assert_eq!(buf, [0; 8]);
             assert_eq!(ffi::BIO_write(bio, buf.as_ptr().cast(), 8), -1);
             assert_eq!(
-                take_error::<InvalidCount>(bio).map(|error| error.kind()),
+                state.as_mut().error.take().map(|error| error.kind()),
                 Some(io::ErrorKind::InvalidData)
             );
             ffi::BIO_free(bio);
@@ -450,7 +427,7 @@ mod tests {
                 Ok(())
             }
         }
-        let (bio, method) = new_uninit(Prefix(false))?;
+        let (bio, method, mut state) = new_uninit(Prefix(false))?;
         let mut buf = [0x55_u8; 8];
         // SAFETY: the BIO and destination are live, exclusively accessed,
         // and the method outlives the BIO.
@@ -460,7 +437,7 @@ mod tests {
             assert_eq!(&buf[3..], &[0x55; 5]);
             assert_eq!(ffi::BIO_read(bio, buf.as_mut_ptr().cast(), 8), -1);
             assert_eq!(
-                take_error::<Prefix>(bio).map(|e| e.kind()),
+                state.as_mut().error.take().map(|e| e.kind()),
                 Some(io::ErrorKind::WouldBlock)
             );
             assert_eq!(&buf[..3], b"abc");
@@ -473,12 +450,12 @@ mod tests {
 
     #[test]
     fn shared_bio_stream_borrows_can_coexist() -> Result<(), ErrorStack> {
-        let (bio, method) = new(io::Cursor::new(vec![1_u8, 2, 3]))?;
+        let (bio, method, state) = new(io::Cursor::new(vec![1_u8, 2, 3]))?;
         // SAFETY: This is the matching initialized BIO; both references are
         // shared and released before the BIO is freed.
         unsafe {
-            let first = get_ref::<io::Cursor<Vec<u8>>>(bio);
-            let second = get_ref::<io::Cursor<Vec<u8>>>(bio);
+            let first = &state.as_ref().stream;
+            let second = &state.as_ref().stream;
             assert_eq!(first.get_ref(), &[1, 2, 3]);
             assert!(ptr::eq(first, second));
             ffi::BIO_free(bio);

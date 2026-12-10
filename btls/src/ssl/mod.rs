@@ -67,7 +67,7 @@ use std::io::prelude::*;
 use std::io::{self, IoSlice};
 use std::marker::PhantomData;
 use std::mem::{ManuallyDrop, MaybeUninit};
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::panic::resume_unwind;
 use std::path::Path;
 use std::ptr::{self, NonNull};
@@ -82,7 +82,7 @@ use crate::nid::Nid;
 use crate::pkey::Public;
 use crate::pkey::{HasPrivate, PKeyRef, Private};
 use crate::srtp::{SrtpProtectionProfile, SrtpProtectionProfileRef};
-use crate::ssl::bio::BioMethod;
+use crate::ssl::bio::{BioMethod, StreamState};
 use crate::ssl::callbacks::{
     raw_cert_verify, raw_client_psk, raw_custom_verify, raw_server_psk, raw_sni, raw_tlsext_status,
     raw_verify, ssl_raw_custom_verify, ssl_raw_verify,
@@ -4952,6 +4952,73 @@ impl SslRef {
         }
     }
 
+    /// Opens at most one application data record in place at the start of `buf`, without
+    /// transport I/O apart from a fatal alert on an error.
+    ///
+    /// `buf` must start at a record boundary of the ciphertext read from the transport.
+    /// On [`Opened::Declined`] for TLS or DTLS, discard the first `consumed` bytes and continue
+    /// with [`SslStream::ssl_read`]. If it needs more input, its underlying stream must supply
+    /// `buf[consumed..]` before reading new bytes from the transport. `ssl_read` handles the
+    /// remaining connection states and reports any close_notify or error encountered here.
+    /// Errors encountered here are cleared from the error queue before returning.
+    ///
+    /// Always declines for DTLS and QUIC, and in FIPS builds, which lack the BoringSSL patch.
+    /// Read QUIC application data through the QUIC transport.
+    ///
+    /// # Errors
+    /// The native implementation returns an invalid record boundary.
+    #[corresponds(SSL_open_app_data)]
+    pub fn open_app_data(&mut self, buf: &mut [u8]) -> Result<Opened, ErrorStack> {
+        #[cfg(not(feature = "fips"))]
+        {
+            use ffi::ssl_open_app_data_result_t as R;
+
+            let (mut consumed, mut out, mut out_len) = (0, ptr::null_mut(), 0);
+            // SAFETY: `self` is a live `SSL`, `buf` is valid for `buf.len()` reads and writes,
+            // and the out-pointers are valid for writes.
+            let res = unsafe {
+                ffi::SSL_open_app_data(
+                    self.as_ptr(),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &raw mut consumed,
+                    &raw mut out,
+                    &raw mut out_len,
+                )
+            };
+            if res == R::ssl_open_app_data_partial {
+                return Ok(Opened::Partial { needed: consumed });
+            }
+            if consumed > buf.len() {
+                return Err(ErrorStack::internal_error_str(
+                    "SSL_open_app_data reported more than it was given",
+                ));
+            }
+            if res != R::ssl_open_app_data_success {
+                return Ok(Opened::Declined { consumed });
+            }
+            let start = if out_len == 0 {
+                0
+            } else {
+                out.addr().wrapping_sub(buf.as_ptr().addr())
+            };
+            match start.checked_add(out_len) {
+                Some(end) if end <= consumed => Ok(Opened::Record {
+                    consumed,
+                    plaintext: start..end,
+                }),
+                _ => Err(ErrorStack::internal_error_str(
+                    "SSL_open_app_data placed plaintext outside the record",
+                )),
+            }
+        }
+        #[cfg(feature = "fips")]
+        {
+            let _ = buf;
+            Ok(Opened::Declined { consumed: 0 })
+        }
+    }
+
     checked_x509_setter! {
         /// Replaces the complete certificate chain, starting with the leaf.
         ///
@@ -5469,6 +5536,26 @@ pub struct Sealed {
     pub written: usize,
 }
 
+/// Outcome of [`SslRef::open_app_data`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Opened {
+    /// One record of `consumed` bytes was opened. Its plaintext is `buf[plaintext]`, empty for a
+    /// record without application data, such as a post-handshake message.
+    Record {
+        consumed: usize,
+        plaintext: Range<usize>,
+    },
+    /// `buf` holds no complete record. `needed` is the length it must reach before the next
+    /// attempt: a record header's while the header is incomplete, then the whole record's.
+    Partial { needed: usize },
+    /// For TLS and DTLS, discard the first `consumed` bytes of `buf` and continue with
+    /// [`SslStream::ssl_read`]. If it needs more input, its underlying stream must supply
+    /// `buf[consumed..]` before reading new bytes from the transport. Read QUIC application
+    /// data through the QUIC transport.
+    Declined { consumed: usize },
+}
+
 // std guarantees that `IoSlice` is ABI-compatible with `iovec` on Unix, so it can be read as a
 // `CRYPTO_IVEC` when `iovec` has the same field layout.
 #[cfg(all(unix, not(feature = "fips")))]
@@ -5559,7 +5646,7 @@ impl<S> MidHandshakeSslStream<S> {
     }
 
     /// Returns a mutable reference to the inner stream.
-    pub fn get_mut(&mut self) -> &mut S {
+    pub const fn get_mut(&mut self) -> &mut S {
         self.stream.get_mut()
     }
 
@@ -5628,8 +5715,14 @@ impl<S> MidHandshakeSslStream<S> {
 pub struct SslStream<S> {
     ssl: ManuallyDrop<Ssl>,
     method: ManuallyDrop<BioMethod>,
+    // The state `ssl`'s BIO owns, kept to reach the stream without two FFI calls each time.
+    state: NonNull<StreamState<S>>,
     _p: PhantomData<S>,
 }
+
+// SAFETY: The exclusively owned BIO state and its transport move together.
+// SSL remains non-Sync; a cached pointer does not change that contract.
+unsafe impl<S: Send> Send for SslStream<S> {}
 
 impl<S> Drop for SslStream<S> {
     fn drop(&mut self) {
@@ -5694,18 +5787,26 @@ impl<S: Read + Write> SslStream<S> {
     fn new_with_bio(
         ssl: Ssl,
         stream: S,
-        new_bio: impl FnOnce(S) -> Result<(*mut ffi::BIO, BioMethod), ErrorStack>,
+        new_bio: impl FnOnce(
+            S,
+        )
+            -> Result<(*mut ffi::BIO, BioMethod, NonNull<StreamState<S>>), ErrorStack>,
     ) -> Result<Self, ErrorStack> {
         if ssl.is_quic() {
             return Err(ErrorStack::internal_error_str(
                 "QUIC connections cannot use a record BIO",
             ));
         }
-        let (bio, method) = new_bio(stream)?;
-        Ok(Self::attach_bio(ssl, bio, method))
+        let (bio, method, state) = new_bio(stream)?;
+        Ok(Self::attach_bio(ssl, bio, method, state))
     }
 
-    fn attach_bio(ssl: Ssl, bio: *mut ffi::BIO, method: BioMethod) -> Self {
+    fn attach_bio(
+        ssl: Ssl,
+        bio: *mut ffi::BIO,
+        method: BioMethod,
+        state: NonNull<StreamState<S>>,
+    ) -> Self {
         // SAFETY: the new BIO and its native reference are transferred to
         // this live SSL object. BoringSSL owns the BIO until stream teardown.
         unsafe {
@@ -5715,6 +5816,7 @@ impl<S: Read + Write> SslStream<S> {
         Self {
             ssl: ManuallyDrop::new(ssl),
             method: ManuallyDrop::new(method),
+            state,
             _p: PhantomData,
         }
     }
@@ -5961,17 +6063,18 @@ impl<S> SslStream<S> {
     }
 
     fn check_panic(&mut self) {
-        // SAFETY: The owned BIO holds a panic slot for the current transport type;
-        // the native state remains live until stream teardown.
-        if let Some(err) = unsafe { bio::take_panic::<S>(self.ssl.get_raw_rbio()) } {
+        if let Some(err) = self.state_mut().panic.take() {
             resume_unwind(err)
         }
     }
 
-    fn get_bio_error(&mut self) -> Option<io::Error> {
-        // SAFETY: The owned BIO holds the transport error slot for the current
-        // stream type, which is read before native teardown.
-        unsafe { bio::take_error::<S>(self.ssl.get_raw_rbio()) }
+    const fn get_bio_error(&mut self) -> Option<io::Error> {
+        self.state_mut().error.take()
+    }
+
+    const fn state_mut(&mut self) -> &mut StreamState<S> {
+        // SAFETY: as in `state`, and `&mut self` makes the access unique.
+        unsafe { self.state.as_mut() }
     }
 
     /// Converts the `SslStream` to the underlying data stream.
@@ -5985,12 +6088,9 @@ impl<S> SslStream<S> {
     /// Returns a shared reference to the underlying stream.
     #[must_use = "Use the returned reference or negotiated value to inspect the current connection."]
     pub fn get_ref(&self) -> &S {
-        // SAFETY: The live owned BIO contains the stream state and the returned
-        // shared reference cannot outlive this SslStream borrow.
-        unsafe {
-            let bio = self.ssl.get_raw_rbio();
-            bio::get_ref(bio)
-        }
+        // SAFETY: The cached pointer is owned by the live BIO; the borrow of
+        // this stream bounds the shared reference to its transport.
+        unsafe { &(*self.state.as_ptr()).stream }
     }
 
     /// Returns a mutable reference to the underlying stream.
@@ -5999,13 +6099,8 @@ impl<S> SslStream<S> {
     ///
     /// It is inadvisable to read from or write to the underlying stream as it
     /// will most likely corrupt the SSL session.
-    pub fn get_mut(&mut self) -> &mut S {
-        // SAFETY: The live owned BIO contains the stream state; the exclusive
-        // Rust borrow prevents mutable aliasing of its transport.
-        unsafe {
-            let bio = self.ssl.get_raw_rbio();
-            bio::get_mut(bio)
-        }
+    pub const fn get_mut(&mut self) -> &mut S {
+        &mut self.state_mut().stream
     }
 
     /// Returns a shared reference to the `Ssl` object associated with this stream.
