@@ -330,7 +330,8 @@ fn replacing_private_key_method_releases_owned_state() {
     let token = Arc::new(());
     let captured = Arc::clone(&token);
     ctx.set_private_key_method(Method::new().sign(move |_, _, _, _| {
-        let _keep = &captured;
+        // Retain the captured Arc until this callback is dropped.
+        std::hint::black_box(&captured);
         Err(PrivateKeyMethodError::FAILURE)
     }))
     .unwrap();

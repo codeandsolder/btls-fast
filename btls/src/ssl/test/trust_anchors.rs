@@ -32,7 +32,7 @@ fn set_then_overwrite_input(ids: &[u8], set: impl FnOnce(&[u8])) {
     input.fill(0);
 }
 
-fn capture_trust_anchors_extension(config: RequestConfig<'_>) -> Option<Vec<u8>> {
+fn capture_trust_anchors_extension(config: &RequestConfig<'_>) -> Option<Vec<u8>> {
     let (captured_tx, captured_rx) = mpsc::channel();
     let mut server = Server::builder();
     require_tls13(server.ctx());
@@ -73,7 +73,7 @@ fn capture_trust_anchors_extension(config: RequestConfig<'_>) -> Option<Vec<u8>>
 #[test]
 fn requested_trust_anchors_are_omitted_by_default() {
     assert_eq!(
-        capture_trust_anchors_extension(RequestConfig::default()),
+        capture_trust_anchors_extension(&RequestConfig::default()),
         None
     );
 }
@@ -81,7 +81,7 @@ fn requested_trust_anchors_are_omitted_by_default() {
 #[test]
 fn context_requested_trust_anchors_are_copied_and_sent() {
     assert_eq!(
-        capture_trust_anchors_extension(RequestConfig {
+        capture_trust_anchors_extension(&RequestConfig {
             context_ids: Some(CONTEXT_IDS),
             ..RequestConfig::default()
         }),
@@ -92,7 +92,7 @@ fn context_requested_trust_anchors_are_copied_and_sent() {
 #[test]
 fn ssl_requested_trust_anchors_are_copied_and_override_context() {
     assert_eq!(
-        capture_trust_anchors_extension(RequestConfig {
+        capture_trust_anchors_extension(&RequestConfig {
             context_ids: Some(CONTEXT_IDS),
             connection_ids: Some(CONNECTION_IDS),
         }),
@@ -103,14 +103,14 @@ fn ssl_requested_trust_anchors_are_copied_and_override_context() {
 #[test]
 fn empty_requested_trust_anchors_are_sent_by_both_setters() {
     assert_eq!(
-        capture_trust_anchors_extension(RequestConfig {
+        capture_trust_anchors_extension(&RequestConfig {
             context_ids: Some(b""),
             ..RequestConfig::default()
         }),
         Some(b"\x00\x00".to_vec())
     );
     assert_eq!(
-        capture_trust_anchors_extension(RequestConfig {
+        capture_trust_anchors_extension(&RequestConfig {
             connection_ids: Some(b""),
             ..RequestConfig::default()
         }),

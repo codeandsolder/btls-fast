@@ -3,7 +3,7 @@ use std::{
     net::ToSocketAddrs,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll},
@@ -77,7 +77,7 @@ async fn server() {
 
         future::poll_fn(|ctx| Pin::new(&mut stream).poll_shutdown(ctx))
             .await
-            .unwrap()
+            .unwrap();
     };
 
     let client = async {
@@ -113,7 +113,7 @@ async fn buffered_reads_preserve_record_boundaries() {
     let records: Vec<Vec<u8>> = [1, 5, 300, 16 * 1024, 40 * 1024, 7]
         .iter()
         .enumerate()
-        .map(|(i, &len)| vec![i as u8; len])
+        .map(|(i, &len)| vec![i.to_le_bytes()[0]; len])
         .collect();
     let expected = records.concat();
 
@@ -137,7 +137,7 @@ async fn buffered_reads_preserve_record_boundaries() {
         }
         future::poll_fn(|ctx| Pin::new(&mut stream).poll_shutdown(ctx))
             .await
-            .unwrap()
+            .unwrap();
     };
 
     let client = async {
@@ -168,6 +168,11 @@ struct CountWrites {
     writes: Arc<AtomicUsize>,
     vectored_writes: Arc<AtomicUsize>,
     wire: Arc<Mutex<Vec<u8>>>,
+}
+
+fn lock_wire(wire: &Mutex<Vec<u8>>) -> io::Result<MutexGuard<'_, Vec<u8>>> {
+    wire.lock()
+        .map_err(|_| io::Error::other("wire capture mutex poisoned"))
 }
 
 /// TLS record lengths, including their headers.
@@ -203,7 +208,7 @@ impl AsyncWrite for CountWrites {
         self.writes.fetch_add(1, Ordering::Relaxed);
         let res = Pin::new(&mut self.stream).poll_write(cx, buf);
         if let Poll::Ready(Ok(n)) = res {
-            self.wire.lock().unwrap().extend_from_slice(&buf[..n]);
+            lock_wire(&self.wire)?.extend_from_slice(&buf[..n]);
         }
         res
     }
@@ -217,7 +222,7 @@ impl AsyncWrite for CountWrites {
         self.vectored_writes.fetch_add(1, Ordering::Relaxed);
         let res = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
         if let Poll::Ready(Ok(mut n)) = res {
-            let mut wire = self.wire.lock().unwrap();
+            let mut wire = lock_wire(&self.wire)?;
             for buf in bufs {
                 let len = n.min(buf.len());
                 wire.extend_from_slice(&buf[..len]);
@@ -226,6 +231,7 @@ impl AsyncWrite for CountWrites {
                     break;
                 }
             }
+            drop(wire);
         }
         res
     }
@@ -251,36 +257,73 @@ async fn vectored_writes_share_one_record() {
             vectored_writes_for_version(version),
         )
         .await
-        .expect("loopback vectored write test timed out");
+        .expect("loopback vectored write test timed out")
+        .unwrap();
     }
 }
 
-async fn vectored_writes_for_version(version: SslVersion) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let header = b"frame header";
-    let payload = vec![7; 1000];
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn patterned_bytes(len: usize, index: usize) -> Vec<u8> {
+    let mut value = (index % 251 * 17) % 251;
+    (0..len)
+        .map(|_| {
+            let byte = value.to_le_bytes()[0];
+            value = (value + 31) % 251;
+            byte
+        })
+        .collect()
+}
+
+async fn compare_record_writes(
+    stream: &mut SslStream<CountWrites>,
+    wire: &Mutex<Vec<u8>>,
+    segments: &[Vec<u8>],
+) -> io::Result<(Vec<usize>, Vec<usize>)> {
+    let flat = segments.concat();
+    lock_wire(wire)?.clear();
+    let mut bufs: Vec<_> = segments.iter().map(|buf| IoSlice::new(buf)).collect();
+    let mut bufs = &mut bufs[..];
+    while !bufs.is_empty() {
+        let n = stream.write_vectored(bufs).await?;
+        assert!(n > 0, "vectored write made no progress");
+        IoSlice::advance_slices(&mut bufs, n);
+    }
+    stream.flush().await?;
+    let vectored = record_lengths(lock_wire(wire)?.as_slice());
+    lock_wire(wire)?.clear();
+    stream.write_all(&flat).await?;
+    stream.flush().await?;
+    let flattened = record_lengths(lock_wire(wire)?.as_slice());
+    Ok((vectored, flattened))
+}
+
+type Segments = Vec<Vec<u8>>;
+struct RecordCases {
+    chunk_cases: [(usize, usize, (usize, usize)); 5],
+    chunked: Vec<Segments>,
+    pair_cases: [(Vec<usize>, usize); 3],
+    pairs: Vec<Segments>,
+}
+
+fn record_cases() -> RecordCases {
     // HTTP/1 chunked framing, including either side of the prefix-copy threshold.
-    let cases = [
-        (8 * 1024, 4, (3, 3)),
+    let chunk_cases = [
+        (8_usize * 1024, 4, (3, 3)),
         // Each 16 KiB chunk adds a framing record to the flattened baseline.
         (16 * 1024, 4, (5 + 4, 5)),
         (8191, 5, (3, 3)),
         (8192, 5, (3, 3)),
         (8193, 5, (5, 3)),
     ];
-    let chunked: Vec<Vec<Vec<u8>>> = cases
+    let chunked = chunk_cases
         .iter()
         .map(|&(len, count, _)| {
             let mut bufs = vec![Vec::new()];
             for chunk in 0..count {
                 bufs.push(format!("{len:x}\r\n").into_bytes());
                 // Vary both the chunk and byte offset so incorrect prefix consumption is visible.
-                bufs.push(
-                    (0..len)
-                        .map(|offset| ((offset * 31 + chunk * 17) % 251) as u8)
-                        .collect(),
-                );
+                bufs.push(patterned_bytes(len, chunk));
                 bufs.push(Vec::new());
                 bufs.push(b"\r\n".to_vec());
             }
@@ -294,21 +337,36 @@ async fn vectored_writes_for_version(version: SslVersion) {
         (vec![8193, 8192], 2),
         ([10000, 7000].repeat(8), 9),
     ];
-    let pairs: Vec<Vec<Vec<u8>>> = pair_cases
+    let pairs = pair_cases
         .iter()
         .map(|(sizes, _)| {
             let mut bufs = vec![Vec::new()];
             for (index, &len) in sizes.iter().enumerate() {
-                bufs.push(
-                    (0..len)
-                        .map(|offset| ((offset * 31 + index * 17) % 251) as u8)
-                        .collect(),
-                );
+                bufs.push(patterned_bytes(len, index));
                 bufs.push(Vec::new());
             }
             bufs
         })
         .collect();
+    RecordCases {
+        chunk_cases,
+        chunked,
+        pair_cases,
+        pairs,
+    }
+}
+
+async fn vectored_writes_for_version(version: SslVersion) -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let header = b"frame header";
+    let payload = vec![7; 1000];
+    let RecordCases {
+        chunk_cases: cases,
+        chunked,
+        pair_cases,
+        pairs,
+    } = record_cases();
     let large = vec![9; 100 * 1024];
     let mut expected = [&header[..], &payload].concat();
     for bufs in chunked.iter().chain(&pairs) {
@@ -319,29 +377,25 @@ async fn vectored_writes_for_version(version: SslVersion) {
     expected.extend_from_slice(&large);
 
     let server = async {
-        let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
-        acceptor.set_min_proto_version(Some(version)).unwrap();
-        acceptor.set_max_proto_version(Some(version)).unwrap();
-        acceptor
-            .set_private_key_file("tests/key.pem", SslFiletype::PEM)
-            .unwrap();
-        acceptor
-            .set_certificate_chain_file("tests/cert.pem")
-            .unwrap();
+        let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
+        acceptor.set_min_proto_version(Some(version))?;
+        acceptor.set_max_proto_version(Some(version))?;
+        acceptor.set_private_key_file("tests/key.pem", SslFiletype::PEM)?;
+        acceptor.set_certificate_chain_file("tests/cert.pem")?;
         let acceptor = acceptor.build();
 
-        let ssl = Ssl::new(acceptor.context()).unwrap();
+        let ssl = Ssl::new(acceptor.context())?;
         let writes = Arc::new(AtomicUsize::new(0));
         let vectored_writes = Arc::new(AtomicUsize::new(0));
         let wire = Arc::new(Mutex::new(Vec::new()));
         let stream = CountWrites {
-            stream: listener.accept().await.unwrap().0,
+            stream: listener.accept().await?.0,
             writes: writes.clone(),
             vectored_writes: vectored_writes.clone(),
             wire: wire.clone(),
         };
-        let mut stream = SslStream::new(ssl, stream).unwrap();
-        Pin::new(&mut stream).accept().await.unwrap();
+        let mut stream = SslStream::new(ssl, stream)?;
+        Pin::new(&mut stream).accept().await?;
         assert_eq!(stream.ssl().version2(), Some(version));
         // Without the sealing API (FIPS builds), writes take the `SSL_write` loop.
         let sealed = stream.ssl().seal_app_data_limits().is_some();
@@ -349,28 +403,13 @@ async fn vectored_writes_for_version(version: SslVersion) {
         writes.store(0, Ordering::Relaxed);
         vectored_writes.store(0, Ordering::Relaxed);
         let bufs = [IoSlice::new(header), IoSlice::new(&payload)];
-        let n = stream.write_vectored(&bufs).await.unwrap();
+        let n = stream.write_vectored(&bufs).await?;
         assert_eq!(n, header.len() + payload.len());
         assert_eq!(writes.load(Ordering::Relaxed), 1);
 
         // Record counts for the same bytes written as slices and as one flattened buffer.
         for (&(len, count, counts), chunks) in cases.iter().zip(&chunked) {
-            let flat = chunks.concat();
-            wire.lock().unwrap().clear();
-            let mut bufs: Vec<_> = chunks.iter().map(|buf| IoSlice::new(buf)).collect();
-            let mut bufs = &mut bufs[..];
-            while !bufs.is_empty() {
-                let n = stream.write_vectored(bufs).await.unwrap();
-                assert!(n > 0, "vectored write made no progress");
-                IoSlice::advance_slices(&mut bufs, n);
-            }
-            stream.flush().await.unwrap();
-            let vectored = record_lengths(&wire.lock().unwrap());
-
-            wire.lock().unwrap().clear();
-            stream.write_all(&flat).await.unwrap();
-            stream.flush().await.unwrap();
-            let flattened = record_lengths(&wire.lock().unwrap());
+            let (vectored, flattened) = compare_record_writes(&mut stream, &wire, chunks).await?;
             let case = format!("{version:?}: {len}-byte chunks x {count}");
             assert_eq!(flattened.len(), counts.1, "{case}");
             if sealed {
@@ -382,17 +421,7 @@ async fn vectored_writes_for_version(version: SslVersion) {
             }
         }
         for ((sizes, count), pair) in pair_cases.iter().zip(&pairs) {
-            let flat = pair.concat();
-            wire.lock().unwrap().clear();
-            let mut bufs: Vec<_> = pair.iter().map(|buf| IoSlice::new(buf)).collect();
-            let mut bufs = &mut bufs[..];
-            while !bufs.is_empty() {
-                let n = stream.write_vectored(bufs).await.unwrap();
-                assert!(n > 0, "vectored write made no progress");
-                IoSlice::advance_slices(&mut bufs, n);
-            }
-            stream.flush().await.unwrap();
-            let lengths = record_lengths(&wire.lock().unwrap());
+            let (lengths, flattened) = compare_record_writes(&mut stream, &wire, pair).await?;
             if sizes.len() == 2 && !sealed {
                 // In particular, 8193 + 8192 must not become a full record plus a one-byte tail.
                 assert!(
@@ -401,10 +430,6 @@ async fn vectored_writes_for_version(version: SslVersion) {
                 );
             }
 
-            wire.lock().unwrap().clear();
-            stream.write_all(&flat).await.unwrap();
-            stream.flush().await.unwrap();
-            let flattened = record_lengths(&wire.lock().unwrap());
             assert_eq!(
                 (lengths.len(), flattened.len()),
                 (*count, *count),
@@ -419,33 +444,29 @@ async fn vectored_writes_for_version(version: SslVersion) {
         // together with the buffered ones.
         assert_eq!(vectored_writes.load(Ordering::Relaxed) > 0, !sealed);
 
-        stream.write_all(&large).await.unwrap();
-        future::poll_fn(|ctx| Pin::new(&mut stream).poll_shutdown(ctx))
-            .await
-            .unwrap()
+        stream.write_all(&large).await?;
+        future::poll_fn(|ctx| Pin::new(&mut stream).poll_shutdown(ctx)).await?;
+        Ok::<(), Box<dyn std::error::Error>>(())
     };
 
     let client = async {
-        let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
-        connector.set_min_proto_version(Some(version)).unwrap();
-        connector.set_max_proto_version(Some(version)).unwrap();
-        connector.set_ca_file("tests/cert.pem").unwrap();
-        let ssl = connector
-            .build()
-            .configure()
-            .unwrap()
-            .into_ssl("localhost")
-            .unwrap();
+        let mut connector = SslConnector::builder(SslMethod::tls())?;
+        connector.set_min_proto_version(Some(version))?;
+        connector.set_max_proto_version(Some(version))?;
+        connector.set_ca_file("tests/cert.pem")?;
+        let ssl = connector.build().configure()?.into_ssl("localhost")?;
 
-        let stream = TcpStream::connect(&addr).await.unwrap();
-        let mut stream = SslStream::new(ssl, stream).unwrap();
-        Pin::new(&mut stream).connect().await.unwrap();
+        let stream = TcpStream::connect(&addr).await?;
+        let mut stream = SslStream::new(ssl, stream)?;
+        Pin::new(&mut stream).connect().await?;
         assert_eq!(stream.ssl().version2(), Some(version));
 
         let mut buf = vec![];
-        stream.read_to_end(&mut buf).await.unwrap();
+        stream.read_to_end(&mut buf).await?;
         assert_eq!(buf, expected);
+        Ok::<(), Box<dyn std::error::Error>>(())
     };
 
-    future::join(server, client).await;
+    future::try_join(server, client).await?;
+    Ok(())
 }

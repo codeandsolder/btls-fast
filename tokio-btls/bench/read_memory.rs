@@ -14,9 +14,9 @@ const TARGET: BenchTarget = BenchTarget {
 
 /// Runs the full body matrix for this target.
 ///
-/// Panics if a case fails to configure, execute, or verify its data.
+/// Exits unsuccessfully if a case fails to configure, execute, or verify its data.
 fn benchmark(c: &mut Criterion) {
-    support::bench(c, TARGET).expect("failed to run in-memory read benchmark");
+    support::run_or_exit(c, TARGET);
 }
 
 criterion_group!(

@@ -845,18 +845,18 @@ mod tests {
         assert_eq!(value.as_utf8().unwrap(), "alpha\0omega");
     }
 
-    /// Tests conversion between BigNum and Asn1Integer.
+    /// Tests conversion between `BigNum` and `Asn1Integer`.
     #[test]
     fn bn_cvt() {
-        fn roundtrip(bn: BigNum) {
-            let large = Asn1Integer::from_bn(&bn).unwrap();
-            assert_eq!(large.to_bn().unwrap(), bn);
+        fn roundtrip(bn: &BigNum) {
+            let large = Asn1Integer::from_bn(bn).unwrap();
+            assert_eq!(&large.to_bn().unwrap(), bn);
         }
 
-        roundtrip(BigNum::from_dec_str("1000000000000000000000000000000000").unwrap());
-        roundtrip(-BigNum::from_dec_str("1000000000000000000000000000000000").unwrap());
-        roundtrip(BigNum::from_u32(1234).unwrap());
-        roundtrip(-BigNum::from_u32(1234).unwrap());
+        roundtrip(&BigNum::from_dec_str("1000000000000000000000000000000000").unwrap());
+        roundtrip(&-BigNum::from_dec_str("1000000000000000000000000000000000").unwrap());
+        roundtrip(&BigNum::from_u32(1234).unwrap());
+        roundtrip(&-BigNum::from_u32(1234).unwrap());
     }
 
     #[test]

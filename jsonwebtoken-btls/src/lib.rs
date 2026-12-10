@@ -449,7 +449,7 @@ mod tests {
             ThumbprintHash::SHA384,
             ThumbprintHash::SHA512,
         ] {
-            assert!(!jwk.thumbprint(hash)?.is_empty());
+            assert_ne!(jwk.thumbprint(hash)?, "");
         }
         Ok(())
     }

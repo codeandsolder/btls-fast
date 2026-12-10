@@ -73,6 +73,7 @@ fn shared_cache_membership_and_destruction_notifications() {
     let removed = removed.lock().unwrap();
     assert_eq!(removed.len(), 2);
     assert!(removed.iter().all(|value| value.id() == session.id()));
+    drop(removed);
     assert_eq!(other.session_count(), 1);
     other.flush_sessions(0);
     assert_eq!(other.session_count(), 0);
@@ -120,7 +121,7 @@ fn lookup_failures_are_distinct_from_misses() {
                 "async creation" => {
                     server.ssl_cb(|ssl| {
                         ssl.set_task_waker(Some(std::task::Waker::noop().clone()))
-                            .unwrap()
+                            .unwrap();
                     });
                     server
                         .ctx()

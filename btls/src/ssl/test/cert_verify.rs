@@ -159,7 +159,8 @@ fn clear_whole_chain_callback_restores_native_verification() {
     client
         .ctx()
         .set_cert_verify_callback(move |_| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
             true
         })
         .unwrap();

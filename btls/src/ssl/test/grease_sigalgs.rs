@@ -15,8 +15,11 @@ fn signature_algorithm_ids(extension: &[u8]) -> Vec<u16> {
     );
     assert_eq!((extension.len() - 2) % 2, 0);
     extension[2..]
-        .chunks_exact(2)
-        .map(|value| u16::from_be_bytes([value[0], value[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_be_bytes)
         .collect()
 }
 

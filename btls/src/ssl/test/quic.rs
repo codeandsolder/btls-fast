@@ -19,7 +19,7 @@ const LEVELS: [QuicEncryptionLevel; 4] = [
     QuicEncryptionLevel::APPLICATION,
 ];
 
-/// What BoringSSL handed a connection through its QUIC method.
+/// What `BoringSSL` handed a connection through its QUIC method.
 #[derive(Default)]
 struct Recorded {
     read_secrets: [Option<Vec<u8>>; 4],
@@ -141,6 +141,7 @@ fn client(ctx: &SslContext, session: Option<&SslSession>) -> Ssl {
     ssl.set_connect_state().unwrap();
     ssl.set_quic_transport_params(b"client params").unwrap();
     if let Some(session) = session {
+        // SAFETY: The callers supply sessions issued by the fixture peer with the same QUIC client authentication scope; the new SSL has not started its handshake.
         unsafe { ssl.set_session(session).unwrap() };
     }
     ssl
@@ -155,7 +156,7 @@ fn server(ctx: &SslContext, early_data_context: &[u8]) -> Ssl {
     ssl
 }
 
-/// Advances `ssl` on the data of its inbox, which BoringSSL only takes at the level it reads,
+/// Advances `ssl` on the data of its inbox, which `BoringSSL` only takes at the level it reads,
 /// and hands what it wrote to `peer`.
 fn step(ssl: &mut Ssl, peer: &mut Ssl) -> Result<(), ErrorCode> {
     let result = loop {
@@ -316,7 +317,7 @@ fn quic_handshake_and_early_data() {
     let mut s = server(&server_ctx, b"other context");
     step(&mut c, &mut s).unwrap();
     step(&mut s, &mut c).unwrap();
-    assert!(step(&mut c, &mut s) == Err(ErrorCode::EARLY_DATA_REJECTED));
+    assert_eq!(step(&mut c, &mut s), Err(ErrorCode::EARLY_DATA_REJECTED));
     assert_eq!(c.early_data_reason(), EarlyDataReason::PEER_DECLINED);
     // Only the server knows why.
     assert_eq!(
@@ -363,7 +364,7 @@ fn failing_handshake() {
     let mut c = client(&client_ctx, None);
     let mut s = server(&server_ctx, b"context");
     step(&mut c, &mut s).unwrap();
-    assert!(step(&mut s, &mut c) == Err(ErrorCode::SSL));
+    assert_eq!(step(&mut s, &mut c), Err(ErrorCode::SSL));
     assert!(has_reason(
         &ErrorStack::get(),
         ffi::SSL_R_NO_APPLICATION_PROTOCOL
@@ -382,7 +383,7 @@ fn failing_handshake() {
     let mut s = server(&server_ctx, b"context");
     recorded(&mut s).fail_write_secret = true;
     step(&mut c, &mut s).unwrap();
-    assert!(step(&mut s, &mut c) == Err(ErrorCode::SSL));
+    assert_eq!(step(&mut s, &mut c), Err(ErrorCode::SSL));
     assert!(has_reason(
         &ErrorStack::get(),
         ffi::SSL_R_QUIC_INTERNAL_ERROR

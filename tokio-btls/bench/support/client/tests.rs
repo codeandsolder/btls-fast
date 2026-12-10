@@ -30,7 +30,7 @@ fn case(body_kind: BodyKind) -> ClientCase {
     }
 }
 
-fn assert_error_kind(error: BoxError, expected: io::ErrorKind) {
+fn assert_error_kind(error: &(dyn std::error::Error + 'static), expected: io::ErrorKind) {
     assert_eq!(
         error
             .downcast_ref::<io::Error>()
@@ -47,7 +47,7 @@ async fn write_batch_times_out_when_receiver_does_not_read() {
         let error = write_batch(&mut stream, &BODY, case(body_kind), 1, PATIENCE)
             .await
             .expect_err("a blocked write must time out");
-        assert_error_kind(error, io::ErrorKind::TimedOut);
+        assert_error_kind(error.as_ref(), io::ErrorKind::TimedOut);
     }
 }
 
@@ -83,7 +83,7 @@ async fn write_batch_preserves_write_errors() {
         let error = write_batch(&mut stream, &BODY, case(body_kind), 1, PATIENCE)
             .await
             .expect_err("writing to a closed peer fails");
-        assert_error_kind(error, io::ErrorKind::BrokenPipe);
+        assert_error_kind(error.as_ref(), io::ErrorKind::BrokenPipe);
     }
 }
 
@@ -120,7 +120,7 @@ async fn write_batch_times_out_while_flushing() {
         let error = write_batch(&mut stream, &BODY, case(body_kind), 1, PATIENCE)
             .await
             .expect_err("the timeout also covers flushing buffered ciphertext");
-        assert_error_kind(error, io::ErrorKind::TimedOut);
+        assert_error_kind(error.as_ref(), io::ErrorKind::TimedOut);
         assert_eq!(stream.written, BODY.len());
         assert!(stream.flush_polls > 0);
     }

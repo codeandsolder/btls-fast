@@ -127,11 +127,12 @@ fn orchestrate() -> Result<(), BoxError> {
                 }
 
                 let sample = Sample::parse(&String::from_utf8_lossy(&output.stdout))?;
-                let per_conn = |kib: u64| kib.saturating_sub(sample.base) as f64 / conns as f64;
+                let count = u64::try_from(conns)?;
+                let per_conn = |kib: u64| decimal_ratio(kib.saturating_sub(sample.base), count);
                 println!(
-                    "| {} KB | {conns} | {client} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} |",
+                    "| {} KB | {conns} | {client} | {} | {} | {} | {} | {:.1} |",
                     body / 1024,
-                    sample.base as f64 / 1024.0,
+                    decimal_ratio(sample.base, 1024),
                     per_conn(sample.idle),
                     per_conn(sample.peak),
                     per_conn(sample.after),
@@ -145,6 +146,13 @@ fn orchestrate() -> Result<(), BoxError> {
     Ok(())
 }
 
+/// Formats a nonnegative ratio to one decimal place without losing integer bits.
+fn decimal_ratio(numerator: u64, denominator: u64) -> String {
+    let denominator = u128::from(denominator);
+    let tenths = (u128::from(numerator) * 10 + denominator / 2) / denominator;
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
 /// Lets each process open one socket per connection.
 #[cfg(target_os = "linux")]
 fn raise_fd_limit() -> io::Result<()> {
@@ -153,12 +161,12 @@ fn raise_fd_limit() -> io::Result<()> {
         rlim_max: 0,
     };
     // SAFETY: `limit` is a valid, writable `rlimit`.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
     limit.rlim_cur = limit.rlim_max;
     // SAFETY: `limit` is a valid `rlimit` whose soft limit does not exceed its hard limit.
-    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -220,16 +228,16 @@ impl Server {
         let stdout = child.stdout.take().ok_or("server stdout is not piped")?;
         BufReader::new(stdout).read_line(&mut line)?;
         let mut ports = line.split_whitespace().map(str::parse::<u16>);
-        match (ports.next(), ports.next()) {
-            (Some(Ok(tls_port)), Some(Ok(plain_port))) => Ok(Server {
+        if let (Some(Ok(tls_port)), Some(Ok(plain_port))) = (ports.next(), ports.next()) {
+            Ok(Self {
                 child,
                 tls_port,
                 plain_port,
-            }),
-            _ => {
-                let _ = child.kill();
-                Err(format!("server printed {line:?} instead of its ports").into())
-            }
+            })
+        } else {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!("server printed {line:?} instead of its ports").into())
         }
     }
 }
@@ -251,7 +259,7 @@ impl Sample {
                 .next()
                 .ok_or_else(|| format!("short client output {line:?}"))
         };
-        Ok(Sample {
+        Ok(Self {
             base: next()?.parse()?,
             idle: next()?.parse()?,
             peak: next()?.parse()?,
@@ -296,8 +304,11 @@ impl Connect for Rustls {
 impl Connect for Plain {
     type Stream = TcpStream;
 
-    async fn connect(&self, tcp: TcpStream) -> Result<Self::Stream, BoxError> {
-        Ok(tcp)
+    fn connect(
+        &self,
+        tcp: TcpStream,
+    ) -> impl Future<Output = Result<Self::Stream, BoxError>> + Send {
+        std::future::ready(Ok(tcp))
     }
 }
 
@@ -307,10 +318,7 @@ fn client() -> Result<(), BoxError> {
     let conns: usize = env::var(CONNS)?.parse()?;
     let body: usize = env::var(BODY)?.parse()?;
     let port: u16 = env::var(PORT)?.parse()?;
-    let body: &'static [u8] = (0..body)
-        .map(|i| (i % 251) as u8)
-        .collect::<Vec<_>>()
-        .leak();
+    let body: &'static [u8] = (0u8..251).cycle().take(body).collect::<Vec<_>>().leak();
 
     let runtime = runtime()?;
     match name.as_str() {

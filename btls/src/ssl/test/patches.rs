@@ -42,6 +42,7 @@ unsafe extern "C" fn capture_record_header(
     // callback argument points to Arc-owned storage, and each context and stream
     // using the callback is dropped before that storage leaves scope.
     header.copy_from_slice(unsafe { slice::from_raw_parts(buf.cast(), len) });
+    // SAFETY: The callback argument is the live Arc-owned Mutex installed by the fixture; the shared reference is synchronized by that mutex.
     let headers = unsafe { &*arg.cast::<Mutex<Vec<[u8; 5]>>>() };
     if let Ok(mut headers) = headers.lock() {
         headers.push(header);
@@ -49,6 +50,7 @@ unsafe extern "C" fn capture_record_header(
 }
 
 fn capture_record_headers(ctx: &mut SslContextBuilder, headers: &RecordHeaders) {
+    // SAFETY: The context is live; its callers keep the Arc allocation alive until every context and stream using this callback is dropped.
     unsafe {
         ffi::SSL_CTX_set_msg_callback(ctx.as_ptr(), Some(capture_record_header));
         ffi::SSL_CTX_set_msg_callback_arg(ctx.as_ptr(), Arc::as_ptr(headers) as *mut c_void);
@@ -64,15 +66,18 @@ fn application_record_lengths(headers: &RecordHeaders) -> Vec<usize> {
         .lock()
         .unwrap()
         .iter()
-        .filter(|header| header[0] == ffi::SSL3_RT_APPLICATION_DATA as u8)
+        .filter(|header| i32::from(header[0]) == ffi::SSL3_RT_APPLICATION_DATA)
         .map(|header| u16::from_be_bytes([header[3], header[4]]) as usize)
         .collect()
 }
 
 fn u16_list(bytes: &[u8]) -> Vec<u16> {
     bytes
-        .chunks_exact(2)
-        .map(|value| u16::from_be_bytes([value[0], value[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_be_bytes)
         .collect()
 }
 
@@ -151,7 +156,7 @@ fn boring_pq_p256_kyber_group_can_negotiate() {
     assert_eq!(stream.ssl().version2(), Some(SslVersion::TLS1_3));
     assert_eq!(
         stream.ssl().curve(),
-        Some(ffi::SSL_GROUP_P256_KYBER768_DRAFT00 as u16),
+        Some(crate::native_u16(ffi::SSL_GROUP_P256_KYBER768_DRAFT00)),
     );
     assert_eq!(stream.ssl().curve_name(), Some("P256Kyber768Draft00"));
 }
@@ -192,16 +197,26 @@ fn boringssl_patch_ffdhe_named_groups_are_advertised() {
     client.ctx().set_cipher_list("AES128-GCM-SHA256").unwrap();
 
     for (configured_name, expected_name, expected_id) in [
-        ("ffdhe2048", "dhe2048", ffi::SSL_GROUP_FFDHE2048 as u16),
-        ("ffdhe3072", "dhe3072", ffi::SSL_GROUP_FFDHE3072 as u16),
+        (
+            "ffdhe2048",
+            "dhe2048",
+            crate::native_u16(ffi::SSL_GROUP_FFDHE2048),
+        ),
+        (
+            "ffdhe3072",
+            "dhe3072",
+            crate::native_u16(ffi::SSL_GROUP_FFDHE3072),
+        ),
     ] {
         let mut ctx = crate::ssl::SslContext::builder(crate::ssl::SslMethod::tls()).unwrap();
         ctx.set_curves_list(configured_name)
             .unwrap_or_else(|_| panic!("NamedGroup alias {configured_name} should parse"));
 
+        // SAFETY: The native lookup accepts a numeric group identifier and returns a static name or null.
         let ptr = unsafe { ffi::SSL_get_curve_name(expected_id) };
         assert!(!ptr.is_null());
         assert_eq!(
+            // SAFETY: The group-name pointer was checked for null and refers to a static NUL-terminated native string.
             unsafe { CStr::from_ptr(ptr).to_str().unwrap() },
             expected_name,
             "{configured_name} should map to the 0001-boringssl-ffdhe.patch group name",
@@ -213,8 +228,8 @@ fn boringssl_patch_ffdhe_named_groups_are_advertised() {
 
     let groups = supported_group_ids(&supported_groups.lock().unwrap().clone().unwrap());
     for (configured_name, expected_id) in [
-        ("ffdhe2048", ffi::SSL_GROUP_FFDHE2048 as u16),
-        ("ffdhe3072", ffi::SSL_GROUP_FFDHE3072 as u16),
+        ("ffdhe2048", crate::native_u16(ffi::SSL_GROUP_FFDHE2048)),
+        ("ffdhe3072", crate::native_u16(ffi::SSL_GROUP_FFDHE3072)),
     ] {
         assert!(
             groups.contains(&expected_id),
@@ -229,8 +244,16 @@ fn boringssl_patch_ffdhe_named_groups_negotiate_tls13() {
     // both sides to use each group so 0001-boringssl-ffdhe.patch must generate,
     // validate, and derive a shared secret from the RFC 7919 public values.
     for (configured_name, expected_name, expected_id) in [
-        ("ffdhe2048", "dhe2048", ffi::SSL_GROUP_FFDHE2048 as u16),
-        ("ffdhe3072", "dhe3072", ffi::SSL_GROUP_FFDHE3072 as u16),
+        (
+            "ffdhe2048",
+            "dhe2048",
+            crate::native_u16(ffi::SSL_GROUP_FFDHE2048),
+        ),
+        (
+            "ffdhe3072",
+            "dhe3072",
+            crate::native_u16(ffi::SSL_GROUP_FFDHE3072),
+        ),
     ] {
         let mut server = Server::builder();
         set_fixed_tls_version(server.ctx(), SslVersion::TLS1_3);
@@ -263,6 +286,7 @@ fn boringssl_patch_no_psk_dhe_ke_omits_psk_on_resumption() {
         .ctx()
         .set_max_proto_version(Some(SslVersion::TLS1_3))
         .unwrap();
+    // SAFETY: The server context is live and still being configured before connection setup.
     unsafe { ffi::SSL_CTX_set_early_data_enabled(server.ctx().as_ptr(), 1) };
     server
         .ctx()
@@ -295,6 +319,7 @@ fn boringssl_patch_no_psk_dhe_ke_omits_psk_on_resumption() {
         .ctx()
         .set_max_proto_version(Some(SslVersion::TLS1_3))
         .unwrap();
+    // SAFETY: The first client context is live and is configured before connection setup.
     unsafe { ffi::SSL_CTX_set_early_data_enabled(first_client.ctx().as_ptr(), 1) };
     first_client
         .ctx()
@@ -324,6 +349,7 @@ fn boringssl_patch_no_psk_dhe_ke_omits_psk_on_resumption() {
     )
     .unwrap();
     assert_eq!(
+        // SAFETY: The owned session is live for the native predicate.
         unsafe { ffi::SSL_SESSION_early_data_capable(session.as_ref().as_ptr()) },
         1,
         "the resumed handshake must exercise an early-data-capable session",
@@ -338,14 +364,17 @@ fn boringssl_patch_no_psk_dhe_ke_omits_psk_on_resumption() {
         .ctx()
         .set_max_proto_version(Some(SslVersion::TLS1_3))
         .unwrap();
+    // SAFETY: The resumed client context is live and is configured before connection setup.
     unsafe { ffi::SSL_CTX_set_early_data_enabled(resumed_client.ctx().as_ptr(), 1) };
     resumed_client.ctx().set_options(SslOptions::NO_PSK_DHE_KE);
     let mut resumed_client = resumed_client.build().builder();
+    // SAFETY: The session was issued by this test server under the same verification policy and TLS version, before the resumed handshake.
     unsafe { resumed_client.ssl().set_session(&session).unwrap() };
 
     let resumed_stream = resumed_client.connect();
     assert!(!resumed_stream.ssl().session_reused());
     assert_eq!(
+        // SAFETY: The connected stream owns the live SSL for the native predicate.
         unsafe { ffi::SSL_in_early_data(resumed_stream.ssl().as_ptr()) },
         0
     );
@@ -829,7 +858,7 @@ fn boringssl_patch_allows_duplicate_signature_algorithms() {
     assert_eq!(
         sigalgs
             .iter()
-            .filter(|&&sigalg| sigalg == ffi::SSL_SIGN_RSA_PKCS1_SHA256 as u16)
+            .filter(|&&sigalg| sigalg == crate::native_u16(ffi::SSL_SIGN_RSA_PKCS1_SHA256))
             .count(),
         2,
         "ClientHello did not preserve the duplicated 0008-boringssl-sigalgs.patch algorithm",
@@ -858,6 +887,7 @@ fn boring_pq_can_disable_second_keyshare() {
     let server = server.build();
 
     let mut client = server.client_with_root_ca().build().builder();
+    // SAFETY: The new SSL is live and has not started its handshake.
     unsafe {
         ffi::SSL_use_second_keyshare(client.ssl().as_ptr(), 0);
     }
@@ -883,8 +913,10 @@ fn boring_pq_can_disable_second_keyshare() {
 }
 
 fn payload(len: usize, seed: u8) -> Vec<u8> {
-    (0..len)
-        .map(|i| (i % 251) as u8 ^ seed.wrapping_mul(97))
+    (0_u8..251)
+        .cycle()
+        .take(len)
+        .map(|i| i ^ seed.wrapping_mul(97))
         .collect()
 }
 
@@ -901,6 +933,7 @@ fn slices<'a>(data: &'a [u8], shape: &[usize]) -> Vec<IoSlice<'a>> {
 }
 
 fn write_sequence(ssl: &SslRef) -> u64 {
+    // SAFETY: The borrowed SslRef keeps the native SSL live for this read.
     unsafe { ffi::SSL_get_write_sequence(ssl.as_ptr()) }
 }
 
@@ -1002,7 +1035,7 @@ fn seal_app_data_round_trip() {
     let datas: Vec<Vec<u8>> = shapes
         .iter()
         .enumerate()
-        .map(|(seed, shape)| payload(shape.iter().sum(), seed as u8))
+        .map(|(seed, shape)| payload(shape.iter().sum(), u8::try_from(seed).unwrap()))
         .collect();
     // Each shape is sealed in one call, then the last one again `max_in` bytes at a time.
     let mut expected: Vec<u8> = datas.concat();
@@ -1126,6 +1159,7 @@ fn seal_app_data_sends_key_update_first() {
     let mut stream = server.client_with_root_ca().connect();
 
     assert_eq!(
+        // SAFETY: The stream owns the established TLS connection for the key-update request.
         unsafe { ffi::SSL_key_update(stream.ssl().as_ptr(), ffi::SSL_KEY_UPDATE_REQUESTED) },
         1
     );

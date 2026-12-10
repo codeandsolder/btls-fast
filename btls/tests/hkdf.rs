@@ -22,35 +22,39 @@ struct TestVector {
     okm: &'static str,
 }
 
-fn decode(value: &str) -> Vec<u8> {
-    hex::decode(value).unwrap()
+fn decode(value: &str) -> Result<Vec<u8>, hex::FromHexError> {
+    hex::decode(value)
 }
 
-fn assert_vectors(digest: MessageDigest, vectors: &[TestVector]) {
+fn assert_vectors(
+    digest: MessageDigest,
+    vectors: &[TestVector],
+) -> Result<(), Box<dyn std::error::Error>> {
     let suite = HkdfSuite::new(digest);
 
     for vector in vectors {
-        let ikm = decode(vector.ikm);
-        let salt = decode(vector.salt);
-        let info = decode(vector.info);
-        let expected_prk = decode(vector.prk);
-        let expected_okm = decode(vector.okm);
+        let ikm = decode(vector.ikm)?;
+        let salt = decode(vector.salt)?;
+        let info = decode(vector.info)?;
+        let expected_prk = decode(vector.prk)?;
+        let expected_okm = decode(vector.okm)?;
 
-        let prk = suite.extract(&salt, &ikm).unwrap();
+        let prk = suite.extract(&salt, &ikm)?;
         assert_eq!(prk.as_prk().as_bytes(), expected_prk.as_slice());
         assert_eq!(prk.as_prk().as_bytes().len(), suite.prk_size());
 
         let mut prk_into = [0; 64];
-        let borrowed = suite.extract_into(&salt, &ikm, &mut prk_into).unwrap();
+        let borrowed = suite.extract_into(&salt, &ikm, &mut prk_into)?;
         assert_eq!(borrowed.as_bytes(), expected_prk.as_slice());
         let mut borrowed_okm = vec![0; expected_okm.len()];
-        borrowed.expand(&info, &mut borrowed_okm).unwrap();
+        borrowed.expand(&info, &mut borrowed_okm)?;
         assert_eq!(borrowed_okm, expected_okm);
 
         let mut okm = vec![0u8; expected_okm.len()];
-        prk.expand(&info, &mut okm).unwrap();
+        prk.expand(&info, &mut okm)?;
         assert_eq!(okm, expected_okm);
     }
+    Ok(())
 }
 
 #[test]
@@ -81,7 +85,7 @@ fn rfc5869_sha256_vectors() {
                 okm: "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
             },
         ],
-    );
+    ).unwrap();
 }
 
 #[test]
@@ -119,7 +123,7 @@ fn rfc5869_sha1_vectors() {
                 okm: "2c91117204d745f3500d636a62f64f0ab3bae548aa53d423b0d1f27ebba6f5e5673a081d70cce7acfc48",
             },
         ],
-    );
+    ).unwrap();
 }
 
 #[test]
@@ -135,7 +139,7 @@ fn independent_sha384_and_sha512_vectors() {
             prk: "704b39990779ce1dc548052c7dc39f303570dd13fb39f7acc564680bef80e8dec70ee9a7e1f3e293ef68eceb072a5ade",
             okm: "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f748b6457763e4f0204fc5d95d1da3e62587b22eb8943d0fab6bb631a2fe9df1a68c6ce5d56116a52005b3f122b88b39b7251fcd6c44d3ef25f20ed96802bf1b2c1d98bf74",
         }],
-    );
+    ).unwrap();
     assert_vectors(
         MessageDigest::sha512(),
         &[TestVector {
@@ -145,15 +149,15 @@ fn independent_sha384_and_sha512_vectors() {
             prk: "35672542907d4e142c00e84499e74e1de08be86535f924e022804ad775dde27ec86cd1e5b7d178c74489bdbeb30712beb82d4f97416c5a94ea81ebdf3e629e4a",
             okm: "ce6c97192805b346e6161e821ed165673b84f400a2b514b2fe23d84cd189ddf1b695b48cbd1c8388441137b3ce28f16aa64ba33ba466b24df6cfcb021ecff235f6a2056ce3af1de44d572097a8505d9e7a9354e5796284151c2dd39c39b3cd3d8e50fcc383ebdec37476e03b721ef5efef873c281f018b8ca42e1245b2271f871ba6",
         }],
-    );
+    ).unwrap();
 }
 
 #[test]
 fn expand_matches_rfc5869_case_2_at_block_boundaries() {
     let suite = HkdfSuite::new(MessageDigest::sha256());
-    let prk = decode(RFC5869_CASE_2_PRK);
-    let info = decode(RFC5869_CASE_2_INFO);
-    let expected = decode(RFC5869_CASE_2_OKM);
+    let prk = decode(RFC5869_CASE_2_PRK).unwrap();
+    let info = decode(RFC5869_CASE_2_INFO).unwrap();
+    let expected = decode(RFC5869_CASE_2_OKM).unwrap();
 
     for length in [1, 31, 32, 33, 63, 64, 65] {
         let mut okm = vec![0; length];
@@ -172,7 +176,9 @@ fn empty_inputs_and_zero_output() {
     let prk = suite.extract(&[], &[]).unwrap();
     assert_eq!(
         prk.as_prk().as_bytes(),
-        decode("b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad").as_slice()
+        decode("b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad")
+            .unwrap()
+            .as_slice()
     );
 
     let mut okm = [];
@@ -206,7 +212,9 @@ fn extract_accepts_empty_ikm_with_a_nonempty_salt() {
     let prk = suite.extract(b"salt", &[]).unwrap();
     assert_eq!(
         prk.as_prk().as_bytes(),
-        decode("379d7f7966f400cb6e3c0b2cca4bf8a2db03b8c81fef8020015b5a3103c30460").as_slice()
+        decode("379d7f7966f400cb6e3c0b2cca4bf8a2db03b8c81fef8020015b5a3103c30460")
+            .unwrap()
+            .as_slice()
     );
 }
 
@@ -258,15 +266,21 @@ fn output_limit_is_enforced_for_each_digest() {
         assert_eq!(suite.prk_size(), case.prk_size);
 
         let prk = suite.extract(&[], &[]).unwrap();
-        assert_eq!(prk.as_prk().as_bytes(), decode(case.prk).as_slice());
+        assert_eq!(
+            prk.as_prk().as_bytes(),
+            decode(case.prk).unwrap().as_slice()
+        );
 
         let mut max = vec![0xa5; 255 * case.prk_size];
         prk.expand(&[], &mut max).unwrap();
         let digest = hash(case.digest, &max).unwrap();
-        assert_eq!(digest.as_ref(), decode(case.output_hash).as_slice());
+        assert_eq!(
+            digest.as_ref(),
+            decode(case.output_hash).unwrap().as_slice()
+        );
         assert_eq!(
             &max[max.len() - case.prk_size..],
-            decode(case.output_tail).as_slice()
+            decode(case.output_tail).unwrap().as_slice()
         );
 
         let mut too_long = vec![0xa5; max.len() + 1];
@@ -307,15 +321,15 @@ fn expand_accepts_a_prk_longer_than_hash_len() {
 
     for case in cases {
         let suite = HkdfSuite::new(case.digest);
-        let prk: Vec<_> = (0..=suite.prk_size() as u8).collect();
+        let prk: Vec<_> = (0..=u8::try_from(suite.prk_size()).unwrap()).collect();
         let info = b"longer than HashLen PRK";
-        let mut okm = vec![0; decode(case.expected).len()];
+        let mut okm = vec![0; decode(case.expected).unwrap().len()];
         suite
             .import_prk(&prk)
             .unwrap()
             .expand(info, &mut okm)
             .unwrap();
-        assert_eq!(okm, decode(case.expected));
+        assert_eq!(okm, decode(case.expected).unwrap());
     }
 }
 
@@ -351,21 +365,21 @@ fn equal_width_digests_remain_bound_to_the_extracted_key() {
     // Independent Python standard-library HMAC reference values.
     assert_eq!(
         bound_output.as_slice(),
-        decode("9ca0d662557439e3b83365f2da4626d35da195c6d9d1779f09838cf9e408966e")
+        decode("9ca0d662557439e3b83365f2da4626d35da195c6d9d1779f09838cf9e408966e").unwrap()
     );
     assert_eq!(
         other_output.as_slice(),
-        decode("fa571b190fb3918a1020386fe8041c7eae59118c5ef6266b130230a5b5b33f4f")
+        decode("fa571b190fb3918a1020386fe8041c7eae59118c5ef6266b130230a5b5b33f4f").unwrap()
     );
     let key_512 = sha512_256.extract(b"salt", b"key").unwrap();
     assert_eq!(
         key_512.as_prk().as_bytes(),
-        decode("0262b537d2a1e5da74731cf95bfb2198490e7b3078faff43b284163a3ceec972")
+        decode("0262b537d2a1e5da74731cf95bfb2198490e7b3078faff43b284163a3ceec972").unwrap()
     );
     key_512.expand(b"info", &mut other_output).unwrap();
     assert_eq!(
         other_output.as_slice(),
-        decode("ad634aaa909c56fc550c3f096cc5a7c85084983f48618908f592b0e37bc8d5c9")
+        decode("ad634aaa909c56fc550c3f096cc5a7c85084983f48618908f592b0e37bc8d5c9").unwrap()
     );
     let mut backing = [0xa5; 64];
     let borrowed = sha256.extract_into(b"salt", b"key", &mut backing).unwrap();

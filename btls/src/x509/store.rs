@@ -151,11 +151,6 @@ impl X509StoreBuilderRef {
     pub fn objects(&self) -> Result<Stack<X509Object>, ErrorStack> {
         snapshot_objects(self.as_ptr())
     }
-
-    #[cfg(test)]
-    pub fn objects_len(&self) -> usize {
-        self.objects().unwrap().len()
-    }
 }
 
 foreign_type_and_impl_send_sync! {
@@ -195,11 +190,6 @@ impl X509StoreRef {
     #[corresponds(X509_STORE_get1_objects)]
     pub fn objects(&self) -> Result<Stack<X509Object>, ErrorStack> {
         snapshot_objects(self.as_ptr())
-    }
-
-    #[cfg(test)]
-    pub fn objects_len(&self) -> usize {
-        self.objects().unwrap().len()
     }
 }
 
@@ -247,10 +237,10 @@ fn set_cert_store_prevents_mutability() {
         ctx.load_verify_locations(None, Some(std::path::Path::new("test")))
             .is_err()
     );
-    assert_eq!(store.objects_len(), 0);
+    assert_eq!(store.objects().unwrap().len(), 0);
     ctx.set_cert_store_builder(X509StoreBuilder::new().unwrap())
         .unwrap();
     ctx.set_ca_file("test/root-ca.pem").unwrap();
-    assert_eq!(ctx.cert_store().unwrap().objects_len(), 1);
-    assert_eq!(store.objects_len(), 0);
+    assert_eq!(ctx.cert_store().unwrap().objects().unwrap().len(), 1);
+    assert_eq!(store.objects().unwrap().len(), 0);
 }

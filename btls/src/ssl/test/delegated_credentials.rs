@@ -25,14 +25,15 @@ use crate::ssl::{
 use crate::x509::extension::KeyUsage;
 use crate::x509::{X509, X509Extension, X509NameBuilder};
 
-const DC_CERT_VERIFY_ALGORITHM: u16 = ffi::SSL_SIGN_ECDSA_SECP256R1_SHA256 as u16;
-const DC_SIGNATURE_ALGORITHM: u16 = ffi::SSL_SIGN_RSA_PSS_RSAE_SHA256 as u16;
+const DC_CERT_VERIFY_ALGORITHM: u16 = crate::native_u16(ffi::SSL_SIGN_ECDSA_SECP256R1_SHA256);
+const DC_SIGNATURE_ALGORITHM: u16 = crate::native_u16(ffi::SSL_SIGN_RSA_PSS_RSAE_SHA256);
 
 struct CryptoBuffer(NonNull<ffi::CRYPTO_BUFFER>);
 
 impl CryptoBuffer {
     fn new(bytes: &[u8]) -> Self {
         let buffer =
+            // SAFETY: The slice is readable for bytes.len() bytes; a null pool requests an independently owned buffer.
             unsafe { ffi::CRYPTO_BUFFER_new(bytes.as_ptr(), bytes.len(), ptr::null_mut()) };
         Self(NonNull::new(buffer).expect("CRYPTO_BUFFER_new returned null"))
     }
@@ -44,6 +45,7 @@ impl CryptoBuffer {
 
 impl Drop for CryptoBuffer {
     fn drop(&mut self) {
+        // SAFETY: This wrapper owns exactly one live CRYPTO_BUFFER reference.
         unsafe { ffi::CRYPTO_BUFFER_free(self.as_ptr()) };
     }
 }
@@ -52,6 +54,7 @@ struct TestSslCredential(NonNull<ffi::SSL_CREDENTIAL>);
 
 impl TestSslCredential {
     fn new_delegated() -> Self {
+        // SAFETY: The constructor takes no pointers and returns a new credential reference or null.
         let credential = unsafe { ffi::SSL_CREDENTIAL_new_delegated() };
         Self(NonNull::new(credential).expect("SSL_CREDENTIAL_new_delegated returned null"))
     }
@@ -63,6 +66,7 @@ impl TestSslCredential {
 
 impl Drop for TestSslCredential {
     fn drop(&mut self) {
+        // SAFETY: This wrapper owns exactly one SSL_CREDENTIAL reference.
         unsafe { ffi::SSL_CREDENTIAL_free(self.as_ptr()) };
     }
 }
@@ -132,18 +136,18 @@ fn make_delegated_credential(
     // still generates the older draft order, so keep this construction local
     // to the patch test rather than depending on that helper.
     let certificate_der = certificate.to_der().unwrap();
-    let mut signed = vec![0x20; 64];
-    signed.extend_from_slice(b"TLS, server delegated credentials\0");
-    signed.extend_from_slice(&certificate_der);
-    signed.extend_from_slice(&credential);
-    push_u16(&mut signed, DC_SIGNATURE_ALGORITHM);
+    let mut signature_input = vec![0x20; 64];
+    signature_input.extend_from_slice(b"TLS, server delegated credentials\0");
+    signature_input.extend_from_slice(&certificate_der);
+    signature_input.extend_from_slice(&credential);
+    push_u16(&mut signature_input, DC_SIGNATURE_ALGORITHM);
 
     let mut signer = Signer::new_oneshot(MessageDigest::sha256(), certificate_key).unwrap();
     signer.set_rsa_padding(Padding::PKCS1_PSS).unwrap();
     signer
         .set_rsa_pss_saltlen(RsaPssSaltlen::DIGEST_LENGTH)
         .unwrap();
-    let signature = signer.sign_oneshot_to_vec(&signed).unwrap();
+    let signature = signer.sign_oneshot_to_vec(&signature_input).unwrap();
     let signature_len = u16::try_from(signature.len()).unwrap();
 
     let mut delegated_credential = credential;
@@ -162,6 +166,7 @@ fn make_server_credential(
     let delegated_credential = CryptoBuffer::new(delegated_credential);
     let credential = TestSslCredential::new_delegated();
     let chain = [certificate_der.as_ptr()];
+    // SAFETY: The credential, key, certificate buffer, pointer array and delegated bytes are live; the set1 operations acquire their own references.
     unsafe {
         assert_eq!(
             ffi::SSL_CREDENTIAL_set1_private_key(credential.as_ptr(), delegated_key.as_ptr()),
@@ -205,6 +210,7 @@ fn delegated_credential_contexts() -> (SslContextBuilder, SslContextBuilder) {
         .set_max_proto_version(Some(SslVersion::TLS1_3))
         .unwrap();
     assert_eq!(
+        // SAFETY: Both objects are live, and add1 acquires the context-owned credential reference.
         unsafe { ffi::SSL_CTX_add1_credential(server_context.as_ptr(), credential.as_ptr()) },
         1,
     );

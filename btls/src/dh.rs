@@ -252,7 +252,7 @@ mod tests {
     fn test_dh_from_pem() {
         let params = include_bytes!("../test/dhparams.pem");
         let dh = Dh::params_from_pem(params).unwrap();
-        assert!(!dh.params_to_der().unwrap().is_empty());
+        assert_ne!(dh.params_to_der().unwrap(), [] as [u8; 0]);
     }
 
     #[test]

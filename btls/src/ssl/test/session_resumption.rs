@@ -58,6 +58,7 @@ fn resume_session() {
     // Attempt to resume the connection using the session ticket
     let client_2 = server.client();
     let mut ssl_builder = client_2.build().builder();
+    // SAFETY: The ticket was issued by the same test server under the same client authentication and resumption configuration, before this handshake.
     unsafe { ssl_builder.ssl().set_session(session_ticket).unwrap() };
     let ssl_stream_2 = ssl_builder.connect();
 
@@ -250,7 +251,8 @@ fn raw_and_checked_session_callbacks_replace_each_other() {
     let captured = Arc::clone(&token);
     connector
         .set_client_session_callback(move |_, _| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
         })
         .unwrap();
     assert_eq!(Arc::strong_count(&token), 2);
@@ -273,7 +275,8 @@ fn raw_and_checked_session_callbacks_replace_each_other() {
     let captured = Arc::clone(&token);
     connector
         .set_new_session_callback(move |_, _| {
-            let _keep = &captured;
+            // Retain the captured Arc until this callback is dropped.
+            std::hint::black_box(&captured);
         })
         .unwrap();
     assert_eq!(Arc::strong_count(&token), 2);
@@ -326,10 +329,10 @@ fn client_session_resumes_within_scope_and_domain() {
     assert!(offers(&shared, &session, "foobar.com", |_| {}));
     assert!(offers(&shared, &session, "FOOBAR.com", |_| {}));
     assert!(!offers(&shared, &session, "bogus.com", |config| {
-        config.set_verify_hostname(false)
+        config.set_verify_hostname(false);
     }));
     assert!(!offers(&shared, &session, "foobar.com", |config| {
-        config.set_use_server_name_indication(false)
+        config.set_use_server_name_indication(false);
     }));
     assert!(!offers(
         &connector(b"other"),
@@ -356,10 +359,10 @@ fn client_session_resumes_within_scope_and_domain() {
         config.set_verify_mode(SslVerifyMode::NONE).unwrap();
     }));
     assert!(!offers(&unscoped, &session, "foobar.com", |config| {
-        config.set_verify_hostname(false)
+        config.set_verify_hostname(false);
     }));
     assert!(!offers(&unscoped, &session, "foobar.com", |config| {
-        config.set_verify_mode(SslVerifyMode::NONE).unwrap()
+        config.set_verify_mode(SslVerifyMode::NONE).unwrap();
     }));
     assert!(!offers(&connector(b""), &session, "foobar.com", |config| {
         config.set_verify_hostname(false);
