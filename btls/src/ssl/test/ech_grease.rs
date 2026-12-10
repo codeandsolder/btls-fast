@@ -259,8 +259,7 @@ fn ech_policy_callback_metadata_and_hrr_reuse() {
                     info.cipher_suites()
                         .as_chunks::<2>()
                         .0
-                        .iter()
-                        .any(|id| *id == [0x13, 0x01])
+                        .contains(&[0x13, 0x01])
                 );
                 assert!(
                     info.extensions()

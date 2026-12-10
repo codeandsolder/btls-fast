@@ -319,7 +319,7 @@ async fn read_ends_after_quiet_shutdown() {
     client.shutdown().await.unwrap();
     let res = Pin::new(&mut client).poll_read(&mut cx, &mut read);
     assert!(matches!(res, Poll::Ready(Ok(()))), "{res:?}");
-    assert!(read.filled().is_empty());
+    assert_eq!(read.filled(), &[] as &[u8]);
 }
 
 async fn assert_read_recovers_after_transport_unwinds(version: SslVersion) {
@@ -343,7 +343,7 @@ async fn assert_read_recovers_after_transport_unwinds(version: SslVersion) {
             .is_pending()
     );
     assert_eq!(client.get_mut().read_fault, ReadFault::Paused);
-    assert!(read.filled().is_empty());
+    assert_eq!(read.filled(), &[] as &[u8]);
 
     client.get_mut().read_chunk = usize::MAX;
     client.get_mut().read_fault = ReadFault::Unwind;
@@ -352,7 +352,7 @@ async fn assert_read_recovers_after_transport_unwinds(version: SslVersion) {
     }))
     .expect_err("the transport must unwind once");
     assert!(unwind.is::<InjectedReadPanic>());
-    assert!(read.filled().is_empty());
+    assert_eq!(read.filled(), &[] as &[u8]);
 
     let result = Pin::new(&mut client).poll_read(&mut cx, &mut read);
     assert!(
@@ -374,7 +374,9 @@ async fn tls13_read_recovers_after_transport_unwinds() {
 
 #[tokio::test]
 async fn read_reassembles_split_records() {
-    let payload: Vec<u8> = (0..2 * MAX_RECORD + 100).map(|i| i as u8).collect();
+    let payload: Vec<u8> = (0..2 * MAX_RECORD + 100)
+        .map(|i| i.to_le_bytes()[0])
+        .collect();
     for version in [SslVersion::TLS1_2, SslVersion::TLS1_3] {
         for chunk in [7, 1000] {
             let (mut client, mut server) = tls_pair_with(version, None).await;
@@ -580,6 +582,30 @@ async fn short_fragments_preserve_vectored_prefix_after_retries() {
     }
 }
 
+fn assert_persistent_write_failure(
+    client: &mut SslStream<Gate>,
+    cx: &mut Context<'_>,
+    buffered: usize,
+    rejected: &[u8],
+    phase: &str,
+) {
+    for _ in 0..2 {
+        match Pin::new(&mut *client).poll_flush(cx) {
+            Poll::Ready(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::BrokenPipe, "{phase} flush"),
+            result => panic!("expected {phase} flush failure: {result:?}"),
+        }
+        match Pin::new(&mut *client).poll_write(cx, rejected) {
+            Poll::Ready(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::BrokenPipe, "{phase} write"),
+            result => panic!("expected {phase} write failure: {result:?}"),
+        }
+        assert_eq!(
+            client.0.get_ref().write_buf.len(),
+            buffered,
+            "{phase} buffer"
+        );
+    }
+}
+
 #[tokio::test]
 async fn buffer_cap_and_persistent_errors_preserve_consumed_prefix() {
     for version in [SslVersion::TLS1_2, SslVersion::TLS1_3] {
@@ -611,17 +637,7 @@ async fn buffer_cap_and_persistent_errors_preserve_consumed_prefix() {
 
         // A persistent error prevents every later write from accepting more input.
         client.get_mut().mode = GateMode::Broken;
-        for _ in 0..2 {
-            match Pin::new(&mut client).poll_flush(&mut cx) {
-                Poll::Ready(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::BrokenPipe),
-                result => panic!("expected persistent flush failure: {result:?}"),
-            }
-            match Pin::new(&mut client).poll_write(&mut cx, b"extra") {
-                Poll::Ready(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::BrokenPipe),
-                result => panic!("expected persistent write failure: {result:?}"),
-            }
-            assert_eq!(client.0.get_ref().write_buf.len(), buffered);
-        }
+        assert_persistent_write_failure(&mut client, &mut cx, buffered, b"extra", "persistent");
         client.get_mut().mode = GateMode::Open;
         client.flush().await.unwrap();
         assert!(client.0.get_ref().write_buf.is_empty());
@@ -649,17 +665,7 @@ async fn buffer_cap_and_persistent_errors_preserve_consumed_prefix() {
         ));
         let buffered = client.0.get_ref().write_buf.len();
         assert!(buffered > 0);
-        for _ in 0..2 {
-            match Pin::new(&mut client).poll_flush(&mut cx) {
-                Poll::Ready(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::BrokenPipe),
-                result => panic!("expected deferred flush failure: {result:?}"),
-            }
-            match Pin::new(&mut client).poll_write(&mut cx, b"unaccepted") {
-                Poll::Ready(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::BrokenPipe),
-                result => panic!("expected deferred write failure: {result:?}"),
-            }
-            assert_eq!(client.0.get_ref().write_buf.len(), buffered);
-        }
+        assert_persistent_write_failure(&mut client, &mut cx, buffered, b"unaccepted", "deferred");
 
         client.get_mut().mode = GateMode::Open;
         client.shutdown().await.unwrap();
@@ -1061,7 +1067,7 @@ async fn early_data_budget_keeps_full_records() {
     let mut cx = Context::from_waker(Waker::noop());
     let res = Pin::new(&mut client).poll_connect(&mut cx);
     assert!(matches!(res, Poll::Ready(Ok(()))), "{res:?}");
-    let early: Vec<u8> = (0..14000).map(|i| i as u8).collect();
+    let early: Vec<u8> = (0..14_000usize).map(|i| i.to_le_bytes()[0]).collect();
     client.write_all(&early).await.unwrap();
     client.flush().await.unwrap();
 
