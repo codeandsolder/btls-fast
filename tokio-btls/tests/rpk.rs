@@ -36,10 +36,13 @@ async fn accept(listener: TcpListener) -> Result<SslStream<TcpStream>, BoxError>
     let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
     let private_key = PKey::private_key_from_pem(&std::fs::read("tests/key.pem")?)?;
     let spki = std::fs::read("tests/pubkey.der")?;
-    let mut cred = SslCredential::new_raw_public_key()?;
-    cred.set_private_key(&private_key)?;
-    cred.set_spki_bytes(Some(&spki))?;
-    acceptor.add_credential(&cred.build()?)?;
+    {
+        let mut cred = SslCredential::new_raw_public_key()?;
+        cred.set_private_key(&private_key)?;
+        cred.set_spki_bytes(Some(&spki))?;
+        let credential = cred.build()?;
+        acceptor.add_credential(&credential)?;
+    }
 
     let acceptor = acceptor.build();
     let ssl = Ssl::new(acceptor.context())?;
