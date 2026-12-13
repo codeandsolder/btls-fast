@@ -7,17 +7,11 @@
 use std::{
     env,
     io::{self, BufRead, BufReader, Write},
-    pin::Pin,
     process::{Child, Command, Stdio},
     sync::Arc,
     time::Instant,
 };
 
-use btls::{
-    pkey::PKey,
-    ssl::{Ssl, SslAcceptor, SslMethod, SslOptions, SslVersion},
-    x509::X509,
-};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -25,8 +19,7 @@ use tokio::{
     sync::Semaphore,
     task::JoinSet,
 };
-use tokio_btls::SslStream;
-use tokio_btls_bench::{BoxError, Btls, ClientAdapter, Plain, Rustls};
+use tokio_btls_bench::{BoxError, Btls, ClientAdapter, Plain, Rustls, accept, acceptor};
 
 /// Concurrent connections per case.
 const CONNECTIONS: &[usize] = &[100, 1_000, 10_000];
@@ -273,7 +266,10 @@ async fn run<C: ClientAdapter>(
     port: u16,
     conns: usize,
     body: &'static [u8],
-) -> Result<(), BoxError> {
+) -> Result<(), BoxError>
+where
+    C::Stream<TcpStream>: 'static,
+{
     let connector = Arc::new(connector);
     let permits = Arc::new(Semaphore::new(MAX_CONNECTING));
     let base = status_kib("VmRSS:")?;
@@ -362,14 +358,7 @@ fn server() -> Result<(), BoxError> {
 
 /// Accepts connections on both ports until the process is killed.
 async fn listen() -> Result<(), BoxError> {
-    let cert = X509::from_pem(include_bytes!("../tests/cert.pem"))?;
-    let key = PKey::private_key_from_pem(include_bytes!("../tests/key.pem"))?;
-    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
-    builder.set_certificate(&cert)?;
-    builder.set_private_key(&key)?;
-    builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
-    builder.set_options(SslOptions::NO_TICKET);
-    let acceptor = Arc::new(builder.build());
+    let acceptor = Arc::new(acceptor()?);
 
     let tls = TcpListener::bind("127.0.0.1:0").await?;
     let plain = TcpListener::bind("127.0.0.1:0").await?;
@@ -386,10 +375,7 @@ async fn listen() -> Result<(), BoxError> {
                 let (tcp, _) = accepted?;
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
-                    let ssl = Ssl::new(acceptor.context())?;
-                    let mut stream = SslStream::new(ssl, tcp)?;
-                    Pin::new(&mut stream).accept().await?;
-                    serve(stream).await
+                    serve(accept(&acceptor, tcp).await?).await
                 });
             }
             accepted = plain.accept() => {

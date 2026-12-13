@@ -5,7 +5,7 @@ mod support;
 
 pub use support::{
     BenchTarget, BoxError, Btls, ClientAdapter, Clock, Direction, Plain, Rustls, Tls, Transport,
-    bench, criterion,
+    accept, acceptor, bench, criterion,
 };
 
 /// Runs a Criterion target, terminating the benchmark with a diagnostic on failure.

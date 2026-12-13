@@ -364,7 +364,7 @@ where
 /// Builds the server configuration every peer shares: TLS 1.3 only, no session tickets.
 ///
 /// Returns an error if the test certificate or key cannot be loaded.
-pub(super) fn acceptor() -> Result<SslAcceptor, BoxError> {
+pub fn acceptor() -> Result<SslAcceptor, BoxError> {
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
     let cert = X509::from_pem(include_bytes!("../../tests/cert.pem"))?;
     let key = PKey::private_key_from_pem(include_bytes!("../../tests/key.pem"))?;
@@ -380,10 +380,7 @@ pub(super) fn acceptor() -> Result<SslAcceptor, BoxError> {
 /// Completes the server handshake over `transport` and checks the negotiated suite.
 ///
 /// The clients offer only TLS 1.3 with [`SUITE`], so this one check covers every stack.
-pub(super) async fn accept<S>(
-    acceptor: &SslAcceptor,
-    transport: S,
-) -> Result<SslStream<S>, BoxError>
+pub async fn accept<S>(acceptor: &SslAcceptor, transport: S) -> Result<SslStream<S>, BoxError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
