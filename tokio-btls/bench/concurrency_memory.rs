@@ -6,7 +6,6 @@
 
 use std::{
     env,
-    future::Future,
     io::{self, BufRead, BufReader, Write},
     pin::Pin,
     process::{Child, Command, Stdio},
@@ -16,10 +15,7 @@ use std::{
 
 use btls::{
     pkey::PKey,
-    ssl::{
-        Ssl, SslAcceptor, SslConnector, SslMethod, SslOptions, SslVerifyMode, SslVersion,
-        Tls13Cipher,
-    },
+    ssl::{Ssl, SslAcceptor, SslMethod, SslOptions, SslVersion},
     x509::X509,
 };
 use tokio::{
@@ -30,13 +26,7 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_btls::SslStream;
-use tokio_rustls::{TlsConnector, client::TlsStream, rustls::pki_types::ServerName};
-
-#[path = "support/allocator.rs"]
-mod allocator;
-mod rustls_benchmark;
-
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
+use tokio_btls_bench::{BoxError, Btls, ClientAdapter, Plain, Rustls};
 
 /// Concurrent connections per case.
 const CONNECTIONS: &[usize] = &[100, 1_000, 10_000];
@@ -45,7 +35,7 @@ const CONNECTIONS: &[usize] = &[100, 1_000, 10_000];
 const BODY_SIZES: &[usize] = &[1024, 64 * 1024, 1024 * 1024];
 
 /// Client implementations, by the name each case reports.
-const CLIENTS: &[&str] = &["tokio-btls", "tokio-rustls", "plaintext"];
+const CLIENTS: &[&str] = &[Btls::NAME, Rustls::NAME, Plain::NAME];
 
 /// Handshakes in flight at once, so the listener backlog never overflows.
 const MAX_CONNECTING: usize = 256;
@@ -196,25 +186,6 @@ struct Sample {
     seconds: f64,
 }
 
-/// Opens client streams to the server for one implementation.
-trait Connect: Send + Sync + 'static {
-    type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
-
-    fn connect(
-        &self,
-        tcp: TcpStream,
-    ) -> impl Future<Output = Result<Self::Stream, BoxError>> + Send;
-}
-
-/// tokio-btls client streams.
-struct Btls(SslConnector);
-
-/// tokio-rustls client streams with the aws-lc-rs provider.
-struct Rustls(TlsConnector);
-
-/// Bare `TcpStream`s, the baseline without TLS.
-struct Plain;
-
 // ===== impl Server =====
 
 impl Server {
@@ -269,49 +240,6 @@ impl Sample {
     }
 }
 
-// ===== impl Btls =====
-
-impl Connect for Btls {
-    type Stream = SslStream<TcpStream>;
-
-    async fn connect(&self, tcp: TcpStream) -> Result<Self::Stream, BoxError> {
-        let ssl = self
-            .0
-            .configure()?
-            .verify_hostname(false)
-            .into_ssl("localhost")?;
-        let mut stream = SslStream::new(ssl, tcp)?;
-        Pin::new(&mut stream).connect().await?;
-        Ok(stream)
-    }
-}
-
-// ===== impl Rustls =====
-
-impl Connect for Rustls {
-    type Stream = TlsStream<TcpStream>;
-
-    async fn connect(&self, tcp: TcpStream) -> Result<Self::Stream, BoxError> {
-        Ok(self
-            .0
-            .connect(ServerName::try_from("localhost")?, tcp)
-            .await?)
-    }
-}
-
-// ===== impl Plain =====
-
-impl Connect for Plain {
-    type Stream = TcpStream;
-
-    fn connect(
-        &self,
-        tcp: TcpStream,
-    ) -> impl Future<Output = Result<Self::Stream, BoxError>> + Send {
-        std::future::ready(Ok(tcp))
-    }
-}
-
 /// Body of a client process: one case, printed as `base idle peak after seconds`.
 fn client() -> Result<(), BoxError> {
     let name = env::var(CLIENT)?;
@@ -322,14 +250,9 @@ fn client() -> Result<(), BoxError> {
 
     let runtime = runtime()?;
     match name.as_str() {
-        "tokio-btls" => runtime.block_on(run(Btls(btls_connector()?), port, conns, body)),
-        "tokio-rustls" => runtime.block_on(run(
-            Rustls(rustls_benchmark::connector()?),
-            port,
-            conns,
-            body,
-        )),
-        "plaintext" => runtime.block_on(run(Plain, port, conns, body)),
+        Btls::NAME => runtime.block_on(run::<Btls>(Btls::connector()?, port, conns, body)),
+        Rustls::NAME => runtime.block_on(run::<Rustls>(Rustls::connector()?, port, conns, body)),
+        Plain::NAME => runtime.block_on(run::<Plain>(Plain::connector()?, port, conns, body)),
         _ => Err(format!("unknown client {name}").into()),
     }
 }
@@ -345,8 +268,8 @@ fn runtime() -> io::Result<Runtime> {
 ///
 /// The resident set is read before connecting, once every handshake is done, as a peak over the
 /// requests, and after them with every connection still open.
-async fn run<C: Connect>(
-    connector: C,
+async fn run<C: ClientAdapter>(
+    connector: C::Connector,
     port: u16,
     conns: usize,
     body: &'static [u8],
@@ -364,7 +287,7 @@ async fn run<C: Connect>(
             let _permit = permits.acquire_owned().await?;
             let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
             tcp.set_nodelay(true)?;
-            connector.connect(tcp).await
+            C::connect(&connector, tcp).await
         });
     }
     let mut streams = Vec::with_capacity(conns);
@@ -427,15 +350,6 @@ fn status_kib(field: &str) -> Result<u64, BoxError> {
         .and_then(|rest| rest.split_whitespace().next())
         .ok_or_else(|| format!("no {field} in /proc/self/status"))?;
     Ok(value.parse()?)
-}
-
-fn btls_connector() -> Result<SslConnector, BoxError> {
-    let mut builder = SslConnector::builder(SslMethod::tls())?;
-    builder.set_verify_mode(SslVerifyMode::NONE)?;
-    builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
-    builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
-    builder.set_tls13_ciphers(&[Tls13Cipher::AES_128_GCM_SHA256])?;
-    Ok(builder.build())
 }
 
 /// Body of the server process: tokio-btls on one port, plain TCP on another.

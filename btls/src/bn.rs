@@ -1164,19 +1164,13 @@ impl BigNum {
 
 impl fmt::Debug for BigNumRef {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self.to_dec_str() {
-            Ok(s) => f.write_str(&s),
-            Err(e) => Err(e.into()),
-        }
+        fmt::Display::fmt(self, f)
     }
 }
 
 impl fmt::Debug for BigNum {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self.to_dec_str() {
-            Ok(s) => f.write_str(&s),
-            Err(e) => Err(e.into()),
-        }
+        fmt::Debug::fmt(self.deref(), f)
     }
 }
 
@@ -1191,10 +1185,7 @@ impl fmt::Display for BigNumRef {
 
 impl fmt::Display for BigNum {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self.to_dec_str() {
-            Ok(s) => f.write_str(&s),
-            Err(e) => Err(e.into()),
-        }
+        fmt::Display::fmt(self.deref(), f)
     }
 }
 
@@ -1379,6 +1370,22 @@ mod tests {
             BigNum::from_hex_str("-fF").unwrap()
         );
         assert_eq!(BigNum::from_dec_str("-0").unwrap(), BigNum::new().unwrap());
+    }
+
+    #[test]
+    fn decimal_formatting_owned_and_borrowed() {
+        for text in [
+            "0",
+            "123456789012345678901234567890",
+            "-123456789012345678901234567890",
+        ] {
+            let number = BigNum::from_dec_str(text).unwrap();
+            let borrowed = &*number;
+            assert_eq!(format!("{number}"), text);
+            assert_eq!(format!("{number:?}"), text);
+            assert_eq!(format!("{borrowed}"), text);
+            assert_eq!(format!("{borrowed:?}"), text);
+        }
     }
 
     #[test]

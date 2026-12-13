@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Stateless adapter for the tokio-rustls client stream.
-pub(super) struct Adapter;
+pub struct Adapter;
 
 // ===== impl Adapter =====
 

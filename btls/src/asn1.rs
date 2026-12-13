@@ -31,7 +31,6 @@ use std::cmp::Ordering;
 use std::ffi::CString;
 use std::fmt;
 use std::ptr;
-use std::slice;
 use std::str;
 
 use crate::bio::MemBio;
@@ -461,6 +460,24 @@ foreign_type_and_impl_send_sync! {
     pub struct Asn1String;
 }
 
+// BoringSSL represents both ASN1_STRING and ASN1_BIT_STRING with the
+// same native type. Bind the byte view to its Rust owner's shared borrow.
+fn asn1_string_len(value: &impl ForeignTypeRef<CType = ffi::ASN1_STRING>) -> usize {
+    // SAFETY: the native string is live for the shared borrow. Reject negative lengths.
+    usize::try_from(unsafe { ffi::ASN1_STRING_length(value.as_ptr()) }).unwrap_or(0)
+}
+
+fn asn1_string_bytes(value: &impl ForeignTypeRef<CType = ffi::ASN1_STRING>) -> &[u8] {
+    // SAFETY: the shared native string owns the initialized bytes for this borrow.
+    unsafe {
+        crate::util::native_input(
+            ffi::ASN1_STRING_get0_data(value.as_ptr()),
+            asn1_string_len(value),
+        )
+    }
+    .unwrap_or_default()
+}
+
 impl Asn1StringRef {
     /// Converts the ASN.1 representation to an owned UTF-8 string,
     /// preserving embedded NUL characters.
@@ -490,24 +507,14 @@ impl Asn1StringRef {
     #[corresponds(ASN1_STRING_get0_data)]
     #[must_use = "Use the borrowed ASN.1 contents while the containing value remains alive."]
     pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: the native string is live and immutably borrowed.
-        // The data pointer, when non-null, remains valid for the reported length.
-        unsafe {
-            let ptr = ffi::ASN1_STRING_get0_data(self.as_ptr().cast());
-            if ptr.is_null() {
-                return &[];
-            }
-            slice::from_raw_parts(ptr, self.len())
-        }
+        asn1_string_bytes(self)
     }
 
     /// Returns the number of bytes in the string.
     #[corresponds(ASN1_STRING_length)]
     #[must_use = "Use the returned length or capacity to size buffers or validate input."]
     pub fn len(&self) -> usize {
-        // SAFETY: the shared native string is live. A malformed native length
-        // cannot become a gigantic Rust slice length.
-        usize::try_from(unsafe { ffi::ASN1_STRING_length(self.as_ptr()) }).unwrap_or(0)
+        asn1_string_len(self)
     }
 
     /// Determines if the string is empty.
@@ -698,15 +705,7 @@ impl Asn1BitStringRef {
     #[corresponds(ASN1_STRING_get0_data)]
     #[must_use = "Use the borrowed ASN.1 contents while the containing value remains alive."]
     pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: the native string is live and immutably borrowed.
-        // The data pointer, when non-null, remains valid for the reported length.
-        unsafe {
-            let ptr = ffi::ASN1_STRING_get0_data(self.as_ptr().cast());
-            if ptr.is_null() {
-                return &[];
-            }
-            slice::from_raw_parts(ptr, self.len())
-        }
+        asn1_string_bytes(self)
     }
 
     /// Returns the Asn1BitString as a str, if possible.
@@ -720,9 +719,7 @@ impl Asn1BitStringRef {
     #[corresponds(ASN1_STRING_length)]
     #[must_use = "Use the returned length or capacity to size buffers or validate input."]
     pub fn len(&self) -> usize {
-        // SAFETY: the borrowed native bit string remains live. Negative lengths
-        // are invalid and must not be reinterpreted as large slice sizes.
-        usize::try_from(unsafe { ffi::ASN1_STRING_length(self.as_ptr().cast_const()) }).unwrap_or(0)
+        asn1_string_len(self)
     }
 
     /// Determines if the string is empty.
@@ -843,6 +840,41 @@ mod tests {
             value
         };
         assert_eq!(value.as_utf8().unwrap(), "alpha\0omega");
+    }
+
+    #[test]
+    fn string_and_bit_string_byte_views() {
+        for bytes in [&[][..], b"alpha\0omega", &[0xff, 0x80]] {
+            // SAFETY: each allocation is owned by its wrapper and each setter
+            // copies the readable source bytes before returning.
+            let (string, bits) = unsafe {
+                let string = Asn1String::from_ptr(
+                    cvt_p(ffi::ASN1_STRING_type_new(ffi::V_ASN1_OCTET_STRING)).unwrap(),
+                );
+                let bits = Asn1BitString::from_ptr(cvt_p(ffi::ASN1_BIT_STRING_new()).unwrap());
+                let len = c_int::try_from(bytes.len()).unwrap();
+                cvt(ffi::ASN1_STRING_set(
+                    string.as_ptr(),
+                    bytes.as_ptr().cast(),
+                    len,
+                ))
+                .unwrap();
+                cvt(ffi::ASN1_STRING_set(
+                    bits.as_ptr(),
+                    bytes.as_ptr().cast(),
+                    len,
+                ))
+                .unwrap();
+                (string, bits)
+            };
+            assert_eq!(string.as_slice(), bytes);
+            assert_eq!(bits.as_slice(), bytes);
+            assert_eq!(string.len(), bytes.len());
+            assert_eq!(bits.len(), bytes.len());
+            assert_eq!(string.is_empty(), bytes.is_empty());
+            assert_eq!(bits.is_empty(), bytes.is_empty());
+            assert_eq!(bits.to_str(), str::from_utf8(bytes).ok());
+        }
     }
 
     /// Tests conversion between `BigNum` and `Asn1Integer`.

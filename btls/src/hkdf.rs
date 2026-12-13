@@ -96,8 +96,7 @@ impl fmt::Debug for HkdfPrkRef<'_> {
 
 impl Drop for HkdfPrk {
     fn drop(&mut self) {
-        // SAFETY: the full owned byte array is writable throughout destruction.
-        unsafe { ffi::OPENSSL_cleanse(self.buf.as_mut_ptr().cast(), self.buf.len()) };
+        crate::util::cleanse(&mut self.buf);
     }
 }
 
@@ -199,8 +198,7 @@ impl HkdfSuite {
             )
         };
         if result <= 0 || len != width {
-            // SAFETY: the exclusive output prefix is writable, including on failure.
-            unsafe { ffi::OPENSSL_cleanse(out.as_mut_ptr().cast(), out.len()) };
+            crate::util::cleanse(out);
             cvt(result)?;
             return Err(ErrorStack::internal_error_str("invalid HKDF PRK length"));
         }

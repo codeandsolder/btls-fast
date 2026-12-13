@@ -182,8 +182,7 @@ impl AesDecryptKey {
             )
         };
         if written != expected {
-            // SAFETY: dest is an exclusively borrowed, initialized writable slice.
-            unsafe { ffi::OPENSSL_cleanse(dest.as_mut_ptr().cast(), dest.len()) };
+            crate::util::cleanse(dest);
             return Err(KeyError(()));
         }
         Ok(len)

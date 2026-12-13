@@ -3,7 +3,10 @@
 mod rustls_benchmark;
 mod support;
 
-pub use support::{BenchTarget, BoxError, Clock, Direction, Transport, bench, criterion};
+pub use support::{
+    BenchTarget, BoxError, Btls, ClientAdapter, Clock, Direction, Plain, Rustls, Tls, Transport,
+    bench, criterion,
+};
 
 /// Runs a Criterion target, terminating the benchmark with a diagnostic on failure.
 ///
