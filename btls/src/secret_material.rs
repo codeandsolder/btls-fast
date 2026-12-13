@@ -40,10 +40,10 @@ impl<T, const N: usize> SecretMaterial<T, N> {
 
 impl<T, const N: usize> Drop for SecretMaterial<T, N> {
     fn drop(&mut self) {
-        // SAFETY: Both regions are exclusively owned writable storage, even
-        // if native initialization failed. MaybeUninit does not drop T.
+        crate::util::cleanse(&mut self.seed);
+        // SAFETY: the opaque expanded key is writable storage, even if
+        // native initialization failed. MaybeUninit does not drop T.
         unsafe {
-            ffi::OPENSSL_cleanse(self.seed.as_mut_ptr().cast(), N);
             ffi::OPENSSL_cleanse(self.expanded.as_mut_ptr().cast(), mem::size_of::<T>());
         }
     }

@@ -1141,7 +1141,7 @@ impl SslContextBuilder {
         self.ctx.check_x509()?;
         // SAFETY: the builder has exclusive native context access.
         unsafe { ffi::SSL_CTX_set_cert_verify_callback(self.as_ptr(), None, ptr::null_mut()) };
-        self.clear_verifier_slot(&CTX_CERT_VERIFY_INDEX)
+        self.clear_optional_slot(&CTX_CERT_VERIFY_INDEX)
     }
 
     /// Changes only the certificate verification mode, preserving all callbacks.
@@ -1158,7 +1158,7 @@ impl SslContextBuilder {
         Ok(())
     }
 
-    fn clear_verifier_slot<T: 'static + Send + Sync>(
+    fn clear_optional_slot<T: 'static + Send + Sync>(
         &mut self,
         slot: &IndexSlot<SslContext, Option<T>>,
     ) -> Result<(), ErrorStack> {
@@ -1228,7 +1228,7 @@ impl SslContextBuilder {
         self.ctx.check_x509()?;
         // SAFETY: exclusive X.509 context; null explicitly clears this callback.
         unsafe { ffi::SSL_CTX_set_verify(self.as_ptr(), c_int::from(mode.bits()), None) };
-        self.clear_verifier_slot(&CTX_VERIFY_INDEX)
+        self.clear_optional_slot(&CTX_VERIFY_INDEX)
     }
 
     /// Configures certificate verification.
@@ -1277,7 +1277,7 @@ impl SslContextBuilder {
     pub fn clear_custom_verify_callback(&mut self, mode: SslVerifyMode) -> Result<(), ErrorStack> {
         // SAFETY: exclusive native context; null clears the custom TLS callback.
         unsafe { ffi::SSL_CTX_set_custom_verify(self.as_ptr(), c_int::from(mode.bits()), None) };
-        self.clear_verifier_slot(&CTX_CUSTOM_VERIFY_INDEX)
+        self.clear_optional_slot(&CTX_CUSTOM_VERIFY_INDEX)
     }
 
     /// Configures whether resumed client sessions use the custom verification callback.
@@ -3858,11 +3858,7 @@ impl SslRef {
                 c_int::from(mode.bits()),
             ))?;
         }
-        if let Some(index) = SSL_VERIFY_INDEX.get()
-            && let Some(data) = self.ex_data_mut(index)
-        {
-            *data = None;
-        }
+        self.clear_optional_slot(&SSL_VERIFY_INDEX);
         Ok(())
     }
 
@@ -3926,11 +3922,7 @@ impl SslRef {
         self.require_verification_idle()?;
         // SAFETY: exclusive live SSL with configuration; null clears the callback.
         unsafe { ffi::SSL_set_custom_verify(self.as_ptr(), c_int::from(mode.bits()), None) };
-        if let Some(index) = SSL_CUSTOM_VERIFY_INDEX.get()
-            && let Some(data) = self.ex_data_mut(index)
-        {
-            *data = None;
-        }
+        self.clear_optional_slot(&SSL_CUSTOM_VERIFY_INDEX);
         async_callbacks::cancel_custom_verify_future(self);
         Ok(())
     }
@@ -4795,6 +4787,12 @@ impl SslRef {
             ffi::SSL_get_ex_data(self.as_ptr(), index.as_raw())
                 .cast::<T>()
                 .as_mut()
+        }
+    }
+
+    fn clear_optional_slot<T: 'static + Send + Sync>(&mut self, slot: &IndexSlot<Ssl, Option<T>>) {
+        if let Some(data) = slot.get().and_then(|index| self.ex_data_mut(index)) {
+            *data = None;
         }
     }
 

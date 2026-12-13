@@ -10,7 +10,7 @@ use super::ClientAdapter;
 use crate::support::{BoxError, case::Tls};
 
 /// Stateless adapter for the tokio-btls client stream.
-pub(super) struct Adapter;
+pub struct Adapter;
 
 impl ClientAdapter for Adapter {
     type Connector = SslConnector;

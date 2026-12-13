@@ -450,12 +450,7 @@ impl SslContextBuilder {
         unsafe {
             ffi::SSL_CTX_set_ech_grease_callback(self.as_ptr(), None, ptr::null_mut());
         }
-        if let Some(index) = CTX_ECH_GREASE_INDEX.get()
-            && self.ctx.ex_data(index).is_some()
-        {
-            self.set_ex_data(index, None)?;
-        }
-        Ok(())
+        self.clear_optional_slot(&CTX_ECH_GREASE_INDEX)
     }
 }
 
@@ -514,11 +509,7 @@ impl SslRef {
                 ptr::null_mut(),
             ))?;
         }
-        if let Some(index) = SSL_ECH_GREASE_INDEX.get()
-            && let Some(slot) = self.ex_data_mut(index)
-        {
-            *slot = None;
-        }
+        self.clear_optional_slot(&SSL_ECH_GREASE_INDEX);
         Ok(())
     }
 }

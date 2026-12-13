@@ -6,7 +6,7 @@ use super::ClientAdapter;
 use crate::support::{BoxError, case::Tls};
 
 /// Stateless adapter that hands the transport back unchanged.
-pub(super) struct Adapter;
+pub struct Adapter;
 
 impl ClientAdapter for Adapter {
     type Connector = ();

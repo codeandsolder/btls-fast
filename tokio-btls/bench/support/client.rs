@@ -4,6 +4,8 @@ mod btls;
 mod plain;
 mod rustls;
 
+pub use self::{btls::Adapter as Btls, plain::Adapter as Plain, rustls::Adapter as Rustls};
+
 #[cfg(test)]
 mod tests;
 
@@ -85,11 +87,11 @@ struct Batches {
 ///
 /// Connectors and connections are created outside measurement. Every TLS client offers only
 /// TLS 1.3 with `TLS_AES_128_GCM_SHA256` and skips certificate checks; the server asserts the suite.
-trait ClientAdapter {
+pub trait ClientAdapter {
     /// Client configuration built once per registered benchmark.
     // Connections and their handshake futures are safe to move between
     // executor threads, although measured runs use a current-thread runtime.
-    type Connector: Sync;
+    type Connector: Send + Sync + 'static;
 
     /// Stream returned by [`Self::connect`] over transport `S`.
     type Stream<S>: AsyncRead + AsyncWrite + Unpin + Send
@@ -390,11 +392,7 @@ pub(super) fn bench_clients(
     reverse_order: bool,
 ) -> Result<(), BoxError> {
     type Register = fn(&mut BenchmarkGroup<'_, WallTime>, ClientCase) -> Result<(), BoxError>;
-    let mut clients: [Register; 3] = [
-        register::<btls::Adapter>,
-        register::<rustls::Adapter>,
-        register::<plain::Adapter>,
-    ];
+    let mut clients: [Register; 3] = [register::<Btls>, register::<Rustls>, register::<Plain>];
     let count = match bench_case.target.transport {
         Transport::Memory => 2,
         Transport::Tcp => 3,

@@ -68,8 +68,7 @@ impl fmt::Debug for MlKemSharedSecret {
 
 impl Drop for MlKemSharedSecret {
     fn drop(&mut self) {
-        // SAFETY: the owned secret is exclusively writable during destruction.
-        unsafe { ffi::OPENSSL_cleanse(self.0.as_mut_ptr().cast(), self.0.len()) };
+        crate::util::cleanse(&mut self.0);
     }
 }
 
@@ -112,6 +111,15 @@ pub struct MlKemPrivateKey(Either<Arc<MlKem768PrivateKey>, Arc<MlKem1024PrivateK
 enum Either<T768, T1024> {
     MlKem768(T768),
     MlKem1024(T1024),
+}
+
+impl<T768, T1024> Either<T768, T1024> {
+    const fn algorithm(&self) -> Algorithm {
+        match self {
+            Self::MlKem768(_) => Algorithm::MlKem768,
+            Self::MlKem1024(_) => Algorithm::MlKem1024,
+        }
+    }
 }
 
 impl MlKemPrivateKey {
@@ -190,10 +198,7 @@ impl MlKemPublicKey {
     /// Query public key and ciphertext length
     #[must_use = "Use the key parameter set when interpreting its fixed-size representations."]
     pub const fn algorithm(&self) -> Algorithm {
-        match self.0 {
-            Either::MlKem768(_) => Algorithm::MlKem768,
-            Either::MlKem1024(_) => Algorithm::MlKem1024,
-        }
+        self.0.algorithm()
     }
 }
 
@@ -267,10 +272,7 @@ impl MlKemPrivateKey {
     /// Query public key and ciphertext length
     #[must_use = "Use the key parameter set when interpreting its fixed-size representations."]
     pub const fn algorithm(&self) -> Algorithm {
-        match self.0 {
-            Either::MlKem768(_) => Algorithm::MlKem768,
-            Either::MlKem1024(_) => Algorithm::MlKem1024,
-        }
+        self.0.algorithm()
     }
 }
 
@@ -597,6 +599,15 @@ mod tests {
                         let (pk, private_key) = MlKemPrivateKey::generate($algorithm).unwrap();
                         assert_eq!(pk.as_bytes().len(), $pk_len);
                         assert_eq!(private_key.seed_bytes().len(), PRIVATE_KEY_SEED_BYTES);
+                        assert_eq!(pk.algorithm(), $algorithm);
+                        assert_eq!(private_key.algorithm(), $algorithm);
+                        let restored =
+                            MlKemPrivateKey::from_seed($algorithm, private_key.seed_bytes())
+                                .unwrap();
+                        let parsed = MlKemPublicKey::from_slice($algorithm, pk.as_bytes()).unwrap();
+                        assert_eq!(restored.algorithm(), $algorithm);
+                        assert_eq!(restored.public_key().unwrap().algorithm(), $algorithm);
+                        assert_eq!(parsed.algorithm(), $algorithm);
 
                         let (ct, ss) = pk.encapsulate();
                         assert_eq!(ct.len(), $ct_len);
