@@ -153,6 +153,50 @@ fn test_nid_values() {
 }
 
 #[test]
+fn name_insertion_preserves_native_type_selection() {
+    use crate::asn1::Asn1Type;
+
+    let mut by_text = X509Name::builder().unwrap();
+    by_text.append_entry_by_text("CN", "München").unwrap();
+    by_text
+        .append_entry_by_text_with_type("C", "DE", Asn1Type::PRINTABLESTRING)
+        .unwrap();
+    let by_text = by_text.build().unwrap();
+
+    let mut by_nid = X509Name::builder().unwrap();
+    by_nid
+        .append_entry_by_nid(Nid::COMMONNAME, "München")
+        .unwrap();
+    by_nid
+        .append_entry_by_nid_with_type(Nid::COUNTRYNAME, "DE", Asn1Type::PRINTABLESTRING)
+        .unwrap();
+    let by_nid = by_nid.build().unwrap();
+
+    let der = by_text.to_der().unwrap();
+    assert_eq!(der, by_nid.to_der().unwrap());
+    // DER PrintableString tag and two-byte country value.
+    assert!(der.windows(4).any(|bytes| bytes == [0x13, 2, b'D', b'E']));
+    let mut entries = by_text.entries();
+    let common = entries.next().unwrap();
+    assert_eq!(common.data().as_utf8().unwrap(), "München");
+    let country = entries.next().unwrap();
+    assert_eq!(country.data().as_slice(), b"DE");
+    assert!(entries.next().is_none());
+
+    let mut invalid = X509Name::builder().unwrap();
+    assert!(
+        invalid
+            .append_entry_by_text("CN\0invalid", "value")
+            .is_err()
+    );
+    assert!(
+        invalid
+            .append_entry_by_text("not-a-real-oid", "value")
+            .is_err()
+    );
+}
+
+#[test]
 fn test_nameref_iterator() {
     let cert = include_bytes!("../../../test/nid_test_cert.pem");
     let cert = X509::from_pem(cert).unwrap();

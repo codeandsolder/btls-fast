@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   sync:
-    uses: codeandsolder/ci-workflows/.github/workflows/upstream-tracking.yml@e0099d643d3bd62901541df037f76f2e9743a33c # v0.0.390
+    uses: codeandsolder/ci-workflows/.github/workflows/upstream-tracking.yml@26132a09c2d15d0ebda37c665f189560a5106aa4 # v0.0.396
     with:
       upstream-repository: 0x676e67/btls
       upstream-branch: main
