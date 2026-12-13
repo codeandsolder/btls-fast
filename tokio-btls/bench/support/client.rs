@@ -105,9 +105,17 @@ pub trait ClientAdapter {
     const TLS: Tls;
 
     /// Builds the client configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the TLS configuration cannot be constructed.
     fn connector() -> Result<Self::Connector, BoxError>;
 
     /// Completes the client handshake over `transport`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the TLS session cannot be established.
     fn connect<S>(
         connector: &Self::Connector,
         transport: S,
