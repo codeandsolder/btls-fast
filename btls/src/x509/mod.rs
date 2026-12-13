@@ -1297,19 +1297,7 @@ impl X509NameBuilder {
     /// Add a field entry by str.
     #[corresponds(X509_NAME_add_entry_by_txt)]
     pub fn append_entry_by_text(&mut self, field: &str, value: &str) -> Result<(), ErrorStack> {
-        // SAFETY: The owned name builder and both borrowed bytes are live; native length conversion is checked.
-        unsafe {
-            let field = CString::new(field).map_err(ErrorStack::internal_error)?;
-            cvt(ffi::X509_NAME_add_entry_by_txt(
-                self.0.as_ptr(),
-                field.as_ptr().cast_mut(),
-                ffi::MBSTRING_UTF8,
-                value.as_ptr(),
-                try_int(value.len())?,
-                -1,
-                0,
-            ))
-        }
+        self.append_entry_by_text_with_type(field, value, Asn1Type::from_raw(ffi::MBSTRING_UTF8))
     }
 
     /// Add a field entry by str with a specific type.
@@ -1338,18 +1326,7 @@ impl X509NameBuilder {
     /// Add a field entry by NID.
     #[corresponds(X509_NAME_add_entry_by_NID)]
     pub fn append_entry_by_nid(&mut self, field: Nid, value: &str) -> Result<(), ErrorStack> {
-        // SAFETY: The owned name builder and the borrowed UTF-8 bytes remain live through native insertion.
-        unsafe {
-            cvt(ffi::X509_NAME_add_entry_by_NID(
-                self.0.as_ptr(),
-                field.as_raw(),
-                ffi::MBSTRING_UTF8,
-                value.as_ptr().cast_mut(),
-                try_int(value.len())?,
-                -1,
-                0,
-            ))
-        }
+        self.append_entry_by_nid_with_type(field, value, Asn1Type::from_raw(ffi::MBSTRING_UTF8))
     }
 
     /// Add a field entry by NID with a specific type.

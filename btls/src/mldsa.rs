@@ -87,22 +87,37 @@ impl Algorithm {
 #[derive(Clone)]
 pub struct MlDsaPublicKey(PublicKeyInner);
 
-#[derive(Clone)]
-enum PublicKeyInner {
-    MlDsa44(Arc<ffi::MLDSA44_public_key>),
-    MlDsa65(Arc<ffi::MLDSA65_public_key>),
-    MlDsa87(Arc<ffi::MLDSA87_public_key>),
-}
+type PublicKeyInner = ParameterSet<
+    Arc<ffi::MLDSA44_public_key>,
+    Arc<ffi::MLDSA65_public_key>,
+    Arc<ffi::MLDSA87_public_key>,
+>;
 
 /// A shared ML-DSA private key. Clones reuse the immutable expanded key.
 #[derive(Clone)]
 pub struct MlDsaPrivateKey(PrivateKeyInner);
 
+type PrivateKeyInner = ParameterSet<
+    Arc<SecretMaterial<ffi::MLDSA44_private_key, PRIVATE_KEY_SEED_BYTES>>,
+    Arc<SecretMaterial<ffi::MLDSA65_private_key, PRIVATE_KEY_SEED_BYTES>>,
+    Arc<SecretMaterial<ffi::MLDSA87_private_key, PRIVATE_KEY_SEED_BYTES>>,
+>;
+
 #[derive(Clone)]
-enum PrivateKeyInner {
-    MlDsa44(Arc<SecretMaterial<ffi::MLDSA44_private_key, PRIVATE_KEY_SEED_BYTES>>),
-    MlDsa65(Arc<SecretMaterial<ffi::MLDSA65_private_key, PRIVATE_KEY_SEED_BYTES>>),
-    MlDsa87(Arc<SecretMaterial<ffi::MLDSA87_private_key, PRIVATE_KEY_SEED_BYTES>>),
+enum ParameterSet<T44, T65, T87> {
+    MlDsa44(T44),
+    MlDsa65(T65),
+    MlDsa87(T87),
+}
+
+impl<T44, T65, T87> ParameterSet<T44, T65, T87> {
+    const fn algorithm(&self) -> Algorithm {
+        match self {
+            Self::MlDsa44(_) => Algorithm::MlDsa44,
+            Self::MlDsa65(_) => Algorithm::MlDsa65,
+            Self::MlDsa87(_) => Algorithm::MlDsa87,
+        }
+    }
 }
 
 // The native ML-DSA parameter sets deliberately use different opaque key types
@@ -310,11 +325,7 @@ impl MlDsaPrivateKey {
     /// Returns the algorithm for this key.
     #[must_use = "Use the selected ML-DSA parameter set when encoding or validating the key."]
     pub const fn algorithm(&self) -> Algorithm {
-        match &self.0 {
-            PrivateKeyInner::MlDsa44(_) => Algorithm::MlDsa44,
-            PrivateKeyInner::MlDsa65(_) => Algorithm::MlDsa65,
-            PrivateKeyInner::MlDsa87(_) => Algorithm::MlDsa87,
-        }
+        self.0.algorithm()
     }
 
     /// Returns the seed bytes for this private key.
@@ -385,11 +396,7 @@ impl MlDsaPublicKey {
     /// Returns the algorithm for this key.
     #[must_use = "Use the selected ML-DSA parameter set when encoding or validating the key."]
     pub const fn algorithm(&self) -> Algorithm {
-        match &self.0 {
-            PublicKeyInner::MlDsa44(_) => Algorithm::MlDsa44,
-            PublicKeyInner::MlDsa65(_) => Algorithm::MlDsa65,
-            PublicKeyInner::MlDsa87(_) => Algorithm::MlDsa87,
-        }
+        self.0.algorithm()
     }
 
     /// Serializes the public key to its fixed-length wire representation.
@@ -580,6 +587,9 @@ mod tests {
                 fn seed_roundtrip() {
                     let (pk, sk) = MlDsaPrivateKey::generate($alg).unwrap();
                     let sk2 = MlDsaPrivateKey::from_seed($alg, sk.seed_bytes()).unwrap();
+                    assert_eq!(pk.algorithm(), $alg);
+                    assert_eq!(sk.algorithm(), $alg);
+                    assert_eq!(sk2.algorithm(), $alg);
                     let msg = b"seed roundtrip";
                     let sig1 = sk2.sign(msg, SignatureContext::EMPTY).unwrap();
                     let sig2 = sk2.clone().sign(msg, SignatureContext::EMPTY).unwrap();
@@ -593,6 +603,7 @@ mod tests {
                     let bytes = pk.to_bytes().unwrap();
                     assert_eq!(bytes.len(), $alg.public_key_bytes());
                     let pk2 = MlDsaPublicKey::from_slice($alg, &bytes).unwrap();
+                    assert_eq!(pk2.algorithm(), $alg);
                     assert_eq!(pk2.to_bytes().unwrap(), bytes);
                     let msg = b"public key roundtrip";
                     let sig = sk.sign(msg, SignatureContext::EMPTY).unwrap();

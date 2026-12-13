@@ -570,40 +570,39 @@ impl<T> PKey<T> {
         }
     }
 
+    /// Takes ownership of a native algorithm-specific key.
+    ///
+    /// # Safety
+    /// The caller must match the key's concrete native type and marker `T` to
+    /// the native EVP key id. Assignment consumes the key only on success.
+    unsafe fn assign_native<K: ForeignType>(key: K, id: Id) -> Result<Self, ErrorStack> {
+        // SAFETY: the caller establishes the native type and key marker.
+        // Keep both owners alive until assignment succeeds; errors release
+        // both allocations, and success transfers exactly one key reference.
+        unsafe {
+            let pkey = Self::from_ptr(cvt_p(ffi::EVP_PKEY_new())?);
+            cvt(ffi::EVP_PKEY_assign(
+                pkey.0,
+                id.as_raw(),
+                key.as_ptr().cast(),
+            ))?;
+            mem::forget(key);
+            Ok(pkey)
+        }
+    }
+
     /// Creates a new `PKey` containing an RSA key.
     #[corresponds(EVP_PKEY_assign_RSA)]
     pub fn from_rsa(rsa: Rsa<T>) -> Result<Self, ErrorStack> {
-        // SAFETY: the new native EVP_PKEY is owned before assignment. Native
-        // takes the supplied algorithm key only on successful assignment.
-        unsafe {
-            let evp = cvt_p(ffi::EVP_PKEY_new())?;
-            let pkey = Self::from_ptr(evp);
-            cvt(ffi::EVP_PKEY_assign(
-                pkey.0,
-                ffi::EVP_PKEY_RSA,
-                rsa.as_ptr().cast(),
-            ))?;
-            mem::forget(rsa);
-            Ok(pkey)
-        }
+        // SAFETY: RSA matches the native RSA id and retains marker T.
+        unsafe { Self::assign_native(rsa, Id::RSA) }
     }
 
     /// Creates a new `PKey` containing an elliptic curve key.
     #[corresponds(EVP_PKEY_assign_EC_KEY)]
     pub fn from_ec_key(ec_key: EcKey<T>) -> Result<Self, ErrorStack> {
-        // SAFETY: the new native EVP_PKEY is owned before assignment. Native
-        // takes the supplied algorithm key only on successful assignment.
-        unsafe {
-            let evp = cvt_p(ffi::EVP_PKEY_new())?;
-            let pkey = Self::from_ptr(evp);
-            cvt(ffi::EVP_PKEY_assign(
-                pkey.0,
-                ffi::EVP_PKEY_EC,
-                ec_key.as_ptr().cast(),
-            ))?;
-            mem::forget(ec_key);
-            Ok(pkey)
-        }
+        // SAFETY: EC matches the native EC id and retains marker T.
+        unsafe { Self::assign_native(ec_key, Id::EC) }
     }
 }
 
@@ -1071,18 +1070,33 @@ mod tests {
     fn test_rsa_accessor() {
         let rsa = Rsa::generate(2048).unwrap();
         let pkey = PKey::from_rsa(rsa).unwrap();
-        pkey.rsa().unwrap();
+        let retained = pkey.rsa().unwrap();
         assert_eq!(pkey.id(), Id::RSA);
         assert!(pkey.dsa().is_err());
+        let public = pkey.public_key_to_der().unwrap();
+        drop(pkey);
+        let rebuilt = PKey::from_rsa(retained).unwrap();
+        assert_eq!(rebuilt.public_key_to_der().unwrap(), public);
     }
 
     #[test]
     fn test_ec_key_accessor() {
-        let ec_key = EcKey::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
-        let pkey = PKey::from_ec_key(ec_key).unwrap();
+        let params = EcKey::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let pkey = PKey::from_ec_key(params).unwrap();
         pkey.ec_key().unwrap();
         assert_eq!(pkey.id(), Id::EC);
         assert!(pkey.rsa().is_err());
+
+        let group = crate::ec::EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let ec_key = EcKey::generate(&group).unwrap();
+        let pkey = PKey::from_ec_key(ec_key).unwrap();
+        let retained = pkey.ec_key().unwrap();
+        assert_eq!(pkey.id(), Id::EC);
+        assert!(pkey.rsa().is_err());
+        let public = pkey.public_key_to_der().unwrap();
+        drop(pkey);
+        let rebuilt = PKey::from_ec_key(retained).unwrap();
+        assert_eq!(rebuilt.public_key_to_der().unwrap(), public);
     }
 
     #[test]
