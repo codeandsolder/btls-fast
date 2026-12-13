@@ -852,7 +852,7 @@ mod tests {
                     cvt_p(ffi::ASN1_STRING_type_new(ffi::V_ASN1_OCTET_STRING)).unwrap(),
                 );
                 let bits = Asn1BitString::from_ptr(cvt_p(ffi::ASN1_BIT_STRING_new()).unwrap());
-                let len = c_int::try_from(bytes.len()).unwrap();
+                let len = isize::try_from(bytes.len()).unwrap();
                 cvt(ffi::ASN1_STRING_set(
                     string.as_ptr(),
                     bytes.as_ptr().cast(),
