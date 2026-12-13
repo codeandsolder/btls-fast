@@ -380,6 +380,9 @@ jobs:
       run: >-
         go test -shim-extra-flags=-seal-app-data
         -test='Basic-*;TLS-*;*KeyUpdate*;*CBCRecordSplitting*;*MaxSendFragment*;Renegotiate-*;*Shutdown*;*EarlyData*;*FalseStart*;*Alert*'
+    - name: Run BoringSSL SSL runner tests through SSL_open_app_data
+      working-directory: btls-sys/deps/boringssl/ssl/test/runner
+      run: go test -shim-extra-flags=-open-app-data
     - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@26132a09c2d15d0ebda37c665f189560a5106aa4 # main
       if: always()
 
