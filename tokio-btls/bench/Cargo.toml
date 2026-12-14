@@ -18,7 +18,7 @@ jemalloc = ["dep:tikv-jemallocator"]
 tikv-jemallocator = { workspace = true, optional = true, features = ["unprefixed_malloc_on_supported_platforms"] }
 
 aws-lc-rs = { workspace = true }
-btls = { workspace = true }
+btls = { workspace = true, features = ["source-build"] }
 cpu-time = { workspace = true }
 criterion = { workspace = true, features = ["async_tokio"] }
 libc = { workspace = true }

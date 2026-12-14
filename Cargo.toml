@@ -27,9 +27,9 @@ tag-prefix = ""
 publish = false
 
 [workspace.dependencies]
-btls-sys = { version = "0.5.6", path = "./btls-sys" }
-btls = { version = "0.5.6", path = "./btls" }
-tokio-btls = { version = "0.5.6", path = "./tokio-btls" }
+btls-sys = { version = "0.5.6", path = "./btls-sys", default-features = false }
+btls = { version = "0.5.6", path = "./btls", default-features = false }
+tokio-btls = { version = "0.5.6", path = "./tokio-btls", default-features = false }
 
 bindgen = { version = "0.73.2", default-features = false, features = ["runtime"] }
 bitflags = "2.11.1"

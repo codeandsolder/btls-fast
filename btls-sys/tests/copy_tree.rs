@@ -2,6 +2,8 @@
 mod copy_tree;
 #[path = "../build/native_input.rs"]
 mod native_input;
+#[path = "../build/package.rs"]
+mod package;
 #[path = "../build/patches.rs"]
 mod patches;
 
@@ -82,16 +84,14 @@ fn external_native_input_requires_explicit_patch_confirmation() {
     use native_input::validate_native_input as validate;
 
     let path = Some(Path::new("provided"));
-    assert!(validate(None, None, None, false, None).is_ok());
-    assert!(validate(None, None, None, true, None).is_err());
-    assert!(validate(path, None, None, false, None).is_err());
-    assert!(validate(None, path, None, false, None).is_err());
-    assert!(validate(path, None, path, true, None).is_ok());
-    assert!(validate(None, path, None, true, path).is_ok());
-    assert!(validate(path, path, None, true, None).is_err());
-    assert!(validate(path, None, None, true, path).is_err());
-    assert!(validate(None, None, path, false, None).is_err());
-    assert!(validate(None, path, path, true, None).is_err());
+    assert!(validate(None, None, false, None).is_ok());
+    assert!(validate(None, None, true, None).is_err());
+    assert!(validate(path, None, false, None).is_err());
+    assert!(validate(None, path, false, None).is_err());
+    assert!(validate(path, None, true, None).is_ok());
+    assert!(validate(None, path, true, path).is_ok());
+    assert!(validate(path, path, true, None).is_err());
+    assert!(validate(path, None, true, path).is_err());
 }
 
 #[test]
@@ -170,5 +170,33 @@ fn patch_manifest_covers_every_patch() -> io::Result<()> {
                 .any(|patch| patch.file == name && patch.condition == Condition::Always)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn native_package_installs_matching_bindings_and_rejects_wrong_contract() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let root = fixture.0.join("package");
+    let out = fixture.0.join("out");
+    fs::create_dir(&root)?;
+    fs::create_dir(&out)?;
+    let contract = serde_json::json!({"target": "aarch64-unknown-linux-gnu", "rpk": true});
+    let declarations = b"unsafe extern \"C\" { pub fn SSL_new(); }";
+    fs::write(root.join(package::BINDINGS), declarations)?;
+    package::write(&root, &contract, Some("c++"), &serde_json::Value::Null)?;
+    let wrong = serde_json::json!({"target": "x86_64-unknown-linux-gnu", "rpk": true});
+    assert!(package::install(&root, &out, &wrong).is_err());
+    assert!(!out.join(package::BINDINGS).exists());
+    let wrong = serde_json::json!({"target": "aarch64-unknown-linux-gnu", "rpk": false});
+    assert!(package::install(&root, &out, &wrong).is_err());
+    assert_eq!(
+        package::install(&root, &out, &contract)?.as_deref(),
+        Some("c++")
+    );
+    assert_eq!(fs::read(out.join(package::BINDINGS))?, declarations);
+    fs::remove_file(root.join(package::BINDINGS))?;
+    assert!(package::install(&root, &out, &contract).is_err());
+    fs::write(root.join(package::BINDINGS), [])?;
+    assert!(package::install(&root, &out, &contract).is_err());
     Ok(())
 }

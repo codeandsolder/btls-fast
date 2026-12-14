@@ -4,7 +4,12 @@ set -euo pipefail
 mode=${1:?expected dynamic or static}
 runtime=${2:?expected stdc++ or c++}
 target=${3:-}
-args=(--locked -p btls --example native_link --message-format=json)
+if [[ ${4:-} == prebuilt ]]; then
+    mode_args=(--no-default-features)
+else
+    mode_args=()
+fi
+args=(--locked -p btls --example native_link --message-format=json "${mode_args[@]}")
 case "$mode" in
     dynamic) ;;
     static) args+=(--features static-cxx-runtime) ;;

@@ -25,7 +25,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 static-cxx-runtime = ["btls/static-cxx-runtime"]
 
-default = ["btls/default"]
+default = ["source-build"]
+source-build = ["btls/source-build"]
 
 # Use a FIPS-validated version of boringssl.
 fips = ["btls/fips"]

@@ -19,7 +19,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 static-cxx-runtime = ["btls-sys/static-cxx-runtime"]
 
-default = []
+default = ["source-build"]
+source-build = ["btls-sys/source-build"]
 
 # Enable the native FIPS build configuration; certification is deployment-specific.
 fips = ["btls-sys/fips"]

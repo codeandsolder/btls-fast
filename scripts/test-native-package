@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Produce and consume the same native package using the existing final-link test.
+# The consumer is a separate Cargo feature graph with no generator or CMake.
+set -euo pipefail
+mode=${1:?expected dynamic or static}
+runtime=${2:?expected stdc++ or c++}
+target=${3:-}
+scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/btls-native.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir "$scratch/package"
+BORING_BSSL_INSTALL_DIR="$scratch/package" scripts/test-cxx-runtime "$mode" "$runtime" "$target"
+test -s "$scratch/package/bindings.rs"
+test -s "$scratch/package/btls-native.json"
+args=(--locked --no-default-features -p btls -p tokio-btls -p jsonwebtoken-btls --edges normal,build --prefix none --format '{p}')
+if [[ $mode == static ]]; then
+    args+=(--features static-cxx-runtime)
+fi
+[[ -z "$target" ]] || args+=(--target "$target")
+graph=$(cargo tree "${args[@]}")
+if rg -q '^(bindgen|clang-sys|cmake) v' <<<"$graph"; then
+    echo "prebuilt consumer still compiles native build tools" >&2
+    exit 1
+fi
+# No clang/sysroot discovery occurs in this graph. The native package owns
+# the binding declarations and, for static mode, its exact runtime archives.
+BORING_BSSL_PATH="$scratch/package" BORING_BSSL_ASSUME_PATCHED=1 \
+    scripts/test-cxx-runtime "$mode" "$runtime" "$target" prebuilt

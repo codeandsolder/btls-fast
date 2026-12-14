@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 pub const fn validate_native_input(
     prebuilt: Option<&Path>,
     source: Option<&Path>,
-    headers: Option<&Path>,
     patched: bool,
     export: Option<&Path>,
 ) -> Result<(), &'static str> {
@@ -21,11 +20,6 @@ pub const fn validate_native_input(
     }
     if !(prebuilt || source) && patched {
         return Err("patch confirmation is only valid for caller-provided native inputs");
-    }
-    if headers.is_some() && !prebuilt {
-        return Err(
-            "separate headers are only supported for precompiled BoringSSL; source builds must generate bindings from the compiled source tree",
-        );
     }
     if prebuilt && export.is_some() {
         return Err("cannot export a precompiled BoringSSL library");
