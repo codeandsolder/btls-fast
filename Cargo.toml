@@ -41,7 +41,7 @@ libc = "0.2.185"
 hex = "0.4"
 futures = "0.3"
 tokio = "1.52.1"
-openssl-macros = "0.1.1"
+openssl-macros = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "openssl-macros-v0.0.1" }
 
 # Benchmarks only (tokio-btls/bench).
 aws-lc-rs = { version = "1.18.1", default-features = false, features = ["aws-lc-sys"] }
