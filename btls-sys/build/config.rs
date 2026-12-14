@@ -5,14 +5,20 @@ use std::path::PathBuf;
 use crate::native_input::validate_native_input;
 
 pub struct Config {
+    #[cfg(feature = "source-build")]
     pub manifest_dir: PathBuf,
     pub out_dir: PathBuf,
+    #[cfg(feature = "source-build")]
     pub source_dir: PathBuf,
+    #[cfg(feature = "source-build")]
     pub is_bazel: bool,
+    #[cfg(feature = "source-build")]
     pub host: String,
     pub target: String,
+    #[cfg(feature = "source-build")]
     pub target_arch: String,
     pub target_os: String,
+    #[cfg(feature = "source-build")]
     pub unix: bool,
     pub target_env: String,
     pub target_features: Vec<String>,
@@ -36,40 +42,51 @@ pub struct Features {
 
 pub struct Env {
     pub path: Option<PathBuf>,
-    pub include_path: Option<PathBuf>,
     pub source_path: Option<PathBuf>,
     pub assume_patched: bool,
+    #[cfg(feature = "source-build")]
     pub sysroot: Option<PathBuf>,
+    #[cfg(feature = "source-build")]
     pub compiler_external_toolchain: Option<PathBuf>,
+    #[cfg(feature = "source-build")]
     pub debug: Option<OsString>,
+    #[cfg(feature = "source-build")]
     pub opt_level: Option<OsString>,
+    #[cfg(feature = "source-build")]
     pub android_ndk_home: Option<PathBuf>,
+    #[cfg(feature = "source-build")]
     pub cmake_toolchain_file: Option<PathBuf>,
     pub cpp_runtime_lib: Option<OsString>,
     /// C compiler (ignored if using FIPS)
+    #[cfg(feature = "source-build")]
     pub cc: Option<OsString>,
+    #[cfg(feature = "source-build")]
     pub cxx: Option<OsString>,
+    #[cfg(feature = "source-build")]
     pub native_environment: Vec<(String, Option<OsString>)>,
     pub docs_rs: bool,
-    /// If set, built artifacts (libraries and patched headers) will be copied
+    /// If set, archives, headers and generated bindings will be copied
     /// into this directory. The directory must exist and be empty.
     pub export_to_install_dir: Option<PathBuf>,
 }
 
 impl Config {
     pub fn from_env() -> Result<Self, &'static str> {
+        #[cfg(feature = "source-build")]
         let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
             .ok_or("CARGO_MANIFEST_DIR")?
             .into();
         let out_dir: PathBuf = env::var_os("OUT_DIR").ok_or("OUT_DIR")?.into();
         let host = env::var("HOST").map_err(|_| "HOST is missing or not Unicode")?;
         let target = env::var("TARGET").map_err(|_| "TARGET is missing or not Unicode")?;
+        #[cfg(feature = "source-build")]
         let target_arch = env::var("CARGO_CFG_TARGET_ARCH")
             .map_err(|_| "CARGO_CFG_TARGET_ARCH is missing or not Unicode")?;
         let target_os = env::var("CARGO_CFG_TARGET_OS")
             .map_err(|_| "CARGO_CFG_TARGET_OS is missing or not Unicode")?;
         let target_env = env::var("CARGO_CFG_TARGET_ENV")
             .map_err(|_| "CARGO_CFG_TARGET_ENV is missing or not Unicode")?;
+        #[cfg(feature = "source-build")]
         let unix = env::var("CARGO_CFG_UNIX").is_ok();
 
         let target_features = env::var("CARGO_CFG_TARGET_FEATURE")
@@ -81,10 +98,12 @@ impl Config {
         let features = Features::from_env();
         let env = Env::from_env(&host, &target, features.is_fips_like());
 
+        #[cfg(feature = "source-build")]
         let source_dir = env
             .source_path
             .clone()
             .unwrap_or_else(|| out_dir.join("boringssl"));
+        #[cfg(feature = "source-build")]
         let is_bazel = env
             .source_path
             .as_ref()
@@ -97,14 +116,20 @@ impl Config {
         );
 
         let config = Self {
+            #[cfg(feature = "source-build")]
             manifest_dir,
             out_dir,
+            #[cfg(feature = "source-build")]
             source_dir,
+            #[cfg(feature = "source-build")]
             is_bazel,
+            #[cfg(feature = "source-build")]
             host,
             target,
+            #[cfg(feature = "source-build")]
             target_arch,
             target_os,
+            #[cfg(feature = "source-build")]
             unix,
             target_env,
             target_features,
@@ -159,7 +184,6 @@ impl Config {
         validate_native_input(
             self.env.path.as_deref(),
             self.env.source_path.as_deref(),
-            self.env.include_path.as_deref(),
             self.env.assume_patched,
             self.env.export_to_install_dir.as_deref(),
         )?;
@@ -180,6 +204,7 @@ impl Features {
         }
     }
 
+    #[cfg(feature = "source-build")]
     pub const fn enables_patch(&self, condition: crate::patches::Condition) -> bool {
         use crate::patches::Condition;
         match condition {
@@ -212,6 +237,7 @@ impl Env {
         // Track the inputs read by cmake/cc as well as our own configuration.
         // Query all precedence levels, including unset variables: introducing
         // a higher-priority override must invalidate a previous configure.
+        #[cfg(feature = "source-build")]
         let native_environment = [
             "CC",
             "CXX",
@@ -276,21 +302,29 @@ impl Env {
 
         Self {
             path: boringssl_var("BORING_BSSL_PATH").map(PathBuf::from), // gets BORING_BSSL_FIPS_PATH if fips is enabled
-            include_path: boringssl_var("BORING_BSSL_INCLUDE_PATH").map(PathBuf::from), // gets BORING_BSSL_FIPS_INCLUDE_PATH if fips is enabled
             source_path: boringssl_var("BORING_BSSL_SOURCE_PATH").map(PathBuf::from), // gets BORING_BSSL_FIPS_SOURCE_PATH if fips is enabled
             assume_patched: boringssl_var("BORING_BSSL_ASSUME_PATCHED") // gets BORING_BSSL_FIPS_ASSUME_PATCHED if fips is enabled
                 .is_some_and(|v| v == "1"),
+            #[cfg(feature = "source-build")]
             sysroot: boringssl_var("BORING_BSSL_SYSROOT").map(PathBuf::from), // gets BORING_BSSL_FIPS_SYSROOT if fips is enabled
+            #[cfg(feature = "source-build")]
             compiler_external_toolchain: boringssl_var("BORING_BSSL_COMPILER_EXTERNAL_TOOLCHAIN") // gets BORING_BSSL_FIPS_COMPILER_EXTERNAL_TOOLCHAIN if fips is enabled
                 .map(PathBuf::from),
+            #[cfg(feature = "source-build")]
             debug: target_var("DEBUG"),
+            #[cfg(feature = "source-build")]
             opt_level: target_var("OPT_LEVEL"),
+            #[cfg(feature = "source-build")]
             android_ndk_home: target_var("ANDROID_NDK_HOME").map(Into::into),
+            #[cfg(feature = "source-build")]
             cmake_toolchain_file: target_var("CMAKE_TOOLCHAIN_FILE").map(Into::into),
             cpp_runtime_lib: target_var("BORING_BSSL_RUST_CPPLIB"),
             // matches the `cc` crate
+            #[cfg(feature = "source-build")]
             cc: target_only_var("CC"),
+            #[cfg(feature = "source-build")]
             cxx: target_only_var("CXX"),
+            #[cfg(feature = "source-build")]
             native_environment,
             docs_rs: var("DOCS_RS").is_some(),
             export_to_install_dir: boringssl_var("BORING_BSSL_INSTALL_DIR").map(PathBuf::from),

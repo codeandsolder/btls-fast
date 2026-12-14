@@ -27,22 +27,20 @@
 //!
 //! ## Support for pre-built binaries or custom source
 //!
-//! While this crate can build `BoringSSL` on its own, you may want to provide pre-built binaries instead.
-//! Specify `BORING_BSSL{,_FIPS}_PATH` with the path to the binaries and set
-//! `BORING_BSSL{,_FIPS}_ASSUME_PATCHED=1` to confirm that the archives and their
-//! headers include all required patches for the selected features.
-//!
-//! For prebuilt binaries only, provide matching headers by setting `BORING_BSSL{,_FIPS}_INCLUDE_PATH`.
-//!
-//! _Notes_: The crate will look for headers in the`$BORING_BSSL{,_FIPS}_INCLUDE_PATH/openssl/`
-//! folder, make sure to place your headers there.
+//! Supply a complete native package exported using `BORING_BSSL{,_FIPS}_INSTALL_DIR`.
+//! Set `BORING_BSSL{,_FIPS}_PATH` to the package and
+//! `BORING_BSSL{,_FIPS}_ASSUME_PATCHED=1`. Its native archives, headers, Rust
+//! bindings and ABI manifest are produced together. No native source compilation
+//! or binding generation occurs when consuming it. Disable default features on
+//! all BTLS dependencies to omit the `source-build` feature and build tools.
 //!
 //! In alternative a different path for the `BoringSSL` source code directory can be specified by setting
 //! `BORING_BSSL{,_FIPS}_SOURCE_PATH` pointing to a prepatched source tree, together with
 //! `BORING_BSSL{,_FIPS}_ASSUME_PATCHED=1`. The build compiles it without modifying its sources.
 //!
 //! _Warning_: Patch confirmation is an assertion by the caller, not a verification of
-//! the external build. The native revision, ABI, feature flags, patches, and headers must match.
+//! the external build. Select the package built from the same BTLS source revision
+//! and native compiler/ABI profile. The target, native feature and CRT contract is checked.
 //!
 //! ## Building with a FIPS-validated module
 //!

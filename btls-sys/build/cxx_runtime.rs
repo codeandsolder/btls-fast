@@ -19,6 +19,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 /// `CMake` retains its compiler identity and inferred implicit libraries even
 /// when Cargo reruns a build script. Reconfigure when the actual inputs change.
+#[cfg(any(feature = "source-build", test))]
 pub fn prepare_configure(out: &Path, identity: &[u8]) -> io::Result<()> {
     let stamp = out.join("configure-inputs");
     match fs::read(&stamp) {
@@ -35,16 +36,19 @@ pub fn prepare_configure(out: &Path, identity: &[u8]) -> io::Result<()> {
     fs::write(stamp, identity)
 }
 
+#[cfg(any(feature = "source-build", test))]
 pub fn request_toolchains(build: &Path) -> io::Result<()> {
     let query = build.join(".cmake/api/v1/query");
     fs::create_dir_all(&query)?;
     fs::write(query.join("toolchains-v1"), [])
 }
 
+#[cfg(any(feature = "source-build", test))]
 fn json(path: &Path) -> io::Result<serde_json::Value> {
     serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
 }
 
+#[cfg(any(feature = "source-build", test))]
 pub fn toolchain(build: &Path) -> io::Result<Toolchain> {
     let reply = build.join(".cmake/api/v1/reply");
     let index = fs::read_dir(&reply)?
@@ -176,6 +180,7 @@ fn contains_library(compiler: &Toolchain, name: &str) -> bool {
     })
 }
 
+#[cfg(any(feature = "source-build", test))]
 pub fn dynamic_name(compiler: &Toolchain) -> io::Result<&'static str> {
     Ok(choose(
         contains_library(compiler, "stdc++"),
@@ -186,6 +191,7 @@ pub fn dynamic_name(compiler: &Toolchain) -> io::Result<&'static str> {
 }
 
 /// Preserve the target compiler's selected search directory for shared linkage.
+#[cfg(any(feature = "source-build", test))]
 pub fn dynamic_directory<'a>(compiler: &'a Toolchain, name: &str) -> Option<&'a Path> {
     let filename = format!("lib{name}.so");
     compiler
@@ -260,6 +266,7 @@ fn validate_archive(archive: &Path) -> io::Result<PathBuf> {
 }
 
 /// Include the exact runtime archives in packages produced for prebuilt use.
+#[cfg(any(feature = "source-build", test))]
 pub fn export_archives(directory: &Path, archives: &[PathBuf]) -> io::Result<()> {
     for archive in archives {
         let source = validate_archive(archive)?;

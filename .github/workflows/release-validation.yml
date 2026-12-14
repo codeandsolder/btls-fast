@@ -256,16 +256,26 @@ jobs:
         run: cargo fetch --locked --target ${{ matrix.target }}
         shell: bash
         env: ${{ matrix.custom_env }}
-      - name: Build tests
-        # We `build` because we want the linker to verify we are cross-compiling correctly for check-only targets.
-        run: cargo build --locked -vv --target ${{ matrix.target }} --tests ${{ matrix.extra_test_args }}
+      - name: Build and export the native package
+        # Linux GNU consumers use the self-contained C++ runtime profile.
+        # Produce the package in the original platform build, not a second build.
         shell: bash
         env: ${{ matrix.custom_env }}
-      - name: Run tests (skip=${{ matrix.check_only }})
+        run: |
+          mkdir -p "$RUNNER_TEMP/btls-native"
+          BORING_BSSL_INSTALL_DIR="$RUNNER_TEMP/btls-native" cargo build --locked -vv --target ${{ matrix.target }} --tests ${{ matrix.extra_test_args }} ${{ contains(matrix.target, '-linux-gnu') && '--features static-cxx-runtime' || '' }}
+      - name: Link from exported native package
+        # Check-only targets still need to exercise their actual linker.
+        shell: bash
+        env: ${{ matrix.custom_env }}
+        run: |
+          BORING_BSSL_PATH="$RUNNER_TEMP/btls-native" BORING_BSSL_ASSUME_PATCHED=1 cargo build --locked --no-default-features --target ${{ matrix.target }} --tests ${{ matrix.extra_test_args }} ${{ contains(matrix.target, '-linux-gnu') && '--features static-cxx-runtime' || '' }}
+      - name: Run tests from exported native package (skip=${{ matrix.check_only }})
         if: "!matrix.check_only"
-        run: cargo test --locked --target ${{ matrix.target }} ${{ matrix.extra_test_args }}
         shell: bash
         env: ${{ matrix.custom_env }}
+        run: |
+          BORING_BSSL_PATH="$RUNNER_TEMP/btls-native" BORING_BSSL_ASSUME_PATCHED=1 cargo test --locked --no-default-features --target ${{ matrix.target }} ${{ matrix.extra_test_args }} ${{ contains(matrix.target, '-linux-gnu') && '--features static-cxx-runtime' || '' }}
       - name: Test btls-sys cargo publish
         # Running `cargo publish --dry-run` tests two things:
         #
@@ -280,6 +290,12 @@ jobs:
         run: cargo package --locked --target ${{ matrix.target }} -p btls-sys
         shell: bash
         env: ${{ matrix.custom_env }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: btls-native-${{ github.sha }}-${{ matrix.thing }}
+          path: ${{ runner.temp }}/btls-native/
+          if-no-files-found: error
+          compression-level: 1
       - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@366daa3cd9126c4c532ad4e43ac52eb538a96b69 # ci-release
         if: always()
 

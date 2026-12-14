@@ -54,6 +54,9 @@ features = ["rpk", "underscore-wildcards", "mlkem"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
+default = ["source-build"]
+source-build = ["dep:bindgen", "dep:cmake"]
+
 # Bundle the target compiler’s static C++ runtime on Linux GNU/musl.
 static-cxx-runtime = []
 
@@ -95,8 +98,8 @@ prefix-symbols = []
 relax-cert-validation = []
 
 [build-dependencies]
-bindgen = { workspace = true }
-cmake = { workspace = true }
+bindgen = { workspace = true, optional = true }
+cmake = { workspace = true, optional = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

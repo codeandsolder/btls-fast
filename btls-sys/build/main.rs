@@ -1,24 +1,36 @@
+#[cfg(feature = "source-build")]
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+#[cfg(feature = "source-build")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(feature = "source-build")]
 use std::process::{Command, Output};
 
 use crate::config::Config;
-use crate::prefix::{PREFIX, PrefixCallback, audit_prefixed_symbols, regenerate_prefix_symbols};
+#[cfg(feature = "source-build")]
+use crate::prefix::PrefixCallback;
+#[cfg(feature = "source-build")]
+use crate::prefix::{PREFIX, audit_prefixed_symbols, regenerate_prefix_symbols};
 
+#[cfg(feature = "source-build")]
 mod cache;
 mod config;
+#[cfg(feature = "source-build")]
 mod copy_tree;
 mod cxx_runtime;
 mod native_input;
+mod package;
+#[cfg(feature = "source-build")]
 mod patches;
+#[cfg(feature = "source-build")]
 mod prefix;
 
 use native_input::find_archives;
 
+#[cfg(feature = "source-build")]
 fn should_use_cmake_cross_compilation(config: &Config) -> bool {
     if config.host == config.target {
         return false;
@@ -34,6 +46,7 @@ fn should_use_cmake_cross_compilation(config: &Config) -> bool {
 }
 
 // Android NDK >= 19.
+#[cfg(feature = "source-build")]
 const CMAKE_PARAMS_ANDROID_NDK: &[(&str, &[(&str, &str)])] = &[
     ("aarch64", &[("ANDROID_ABI", "arm64-v8a")]),
     ("arm", &[("ANDROID_ABI", "armeabi-v7a")]),
@@ -41,6 +54,7 @@ const CMAKE_PARAMS_ANDROID_NDK: &[(&str, &[(&str, &str)])] = &[
     ("x86_64", &[("ANDROID_ABI", "x86_64")]),
 ];
 
+#[cfg(feature = "source-build")]
 fn cmake_params_android(config: &Config) -> &'static [(&'static str, &'static str)] {
     for (android_arch, params) in CMAKE_PARAMS_ANDROID_NDK {
         if *android_arch == config.target_arch {
@@ -50,6 +64,7 @@ fn cmake_params_android(config: &Config) -> &'static [(&'static str, &'static st
     &[]
 }
 
+#[cfg(feature = "source-build")]
 const CMAKE_PARAMS_APPLE: &[(&str, &[(&str, &str)])] = &[
     // iOS
     (
@@ -118,6 +133,7 @@ const CMAKE_PARAMS_APPLE: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
+#[cfg(feature = "source-build")]
 fn cmake_params_apple(config: &Config) -> &'static [(&'static str, &'static str)] {
     for (next_target, params) in CMAKE_PARAMS_APPLE {
         if *next_target == config.target {
@@ -127,6 +143,7 @@ fn cmake_params_apple(config: &Config) -> &'static [(&'static str, &'static str)
     &[]
 }
 
+#[cfg(feature = "source-build")]
 fn get_apple_sdk_name(config: &Config) -> io::Result<&'static str> {
     cmake_params_apple(config)
         .iter()
@@ -135,10 +152,8 @@ fn get_apple_sdk_name(config: &Config) -> io::Result<&'static str> {
 }
 
 /// Prepare the native source once, before patching or configuring it.
+#[cfg(feature = "source-build")]
 fn prepare_source(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
-    if config.env.path.is_some() {
-        return Ok(());
-    }
     if let Some(path) = &config.env.source_path {
         if !path.is_dir() {
             return Err(format!("BoringSSL source path does not exist: {}", path.display()).into());
@@ -173,6 +188,7 @@ fn prepare_source(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
 /// MSVC generator on Windows place static libs in a target sub-folder,
 /// so adjust library location based on platform and build target.
 /// See issue: <https://github.com/alexcrichton/cmake-rs/issues/18>
+#[cfg(feature = "source-build")]
 fn msvc_lib_subdir(config: &Config) -> io::Result<Option<&'static str>> {
     if !config.target.ends_with("-msvc") {
         return Ok(None);
@@ -219,6 +235,7 @@ fn msvc_lib_subdir(config: &Config) -> io::Result<Option<&'static str>> {
 /// Returns a new `cmake::Config` for building `BoringSSL`.
 ///
 /// It will add platform-specific parameters if needed.
+#[cfg(feature = "source-build")]
 fn get_boringssl_cmake_config(config: &Config) -> io::Result<cmake::Config> {
     let src_path = &config.source_dir;
     let mut boringssl_cmake = cmake::Config::new(src_path);
@@ -291,6 +308,7 @@ fn get_boringssl_cmake_config(config: &Config) -> io::Result<cmake::Config> {
     Ok(boringssl_cmake)
 }
 
+#[cfg(feature = "source-build")]
 fn configure_target_platform(
     config: &Config,
     boringssl_cmake: &mut cmake::Config,
@@ -405,6 +423,7 @@ fn configure_target_platform(
     Ok(())
 }
 
+#[cfg(feature = "source-build")]
 fn pick_best_android_ndk_toolchain(toolchains_dir: &Path) -> io::Result<OsString> {
     let toolchains = fs::read_dir(toolchains_dir)?.collect::<Result<Vec<_>, _>>()?;
     // First look for one of the toolchains that Google has documented.
@@ -432,6 +451,7 @@ fn pick_best_android_ndk_toolchain(toolchains_dir: &Path) -> io::Result<OsString
     ))
 }
 
+#[cfg(feature = "source-build")]
 fn get_extra_clang_args_for_bindgen(
     config: &Config,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
@@ -475,8 +495,9 @@ fn get_extra_clang_args_for_bindgen(
     Ok(params)
 }
 
+#[cfg(feature = "source-build")]
 fn ensure_patches_applied(config: &Config) -> io::Result<()> {
-    if config.env.assume_patched || config.env.path.is_some() {
+    if config.env.assume_patched {
         println!(
             "cargo:warning=skipping git patches application, provided\
             native BoringSSL is expected to have the patches included"
@@ -511,6 +532,7 @@ fn ensure_patches_applied(config: &Config) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "source-build")]
 fn apply_patch(config: &Config, patch_name: &str) -> io::Result<()> {
     let src_path = &config.source_dir;
     #[cfg(not(windows))]
@@ -540,6 +562,7 @@ fn apply_patch(config: &Config, patch_name: &str) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "source-build")]
 fn run_command(command: &mut Command) -> io::Result<Output> {
     let out = command.output().map_err(|e| {
         io::Error::new(
@@ -566,17 +589,8 @@ fn run_command(command: &mut Command) -> io::Result<Output> {
     Ok(out)
 }
 
-fn build_boringssl_or_get_prebuilt(config: &Config) -> io::Result<PathBuf> {
-    if let Some(path) = &config.env.path {
-        if !path.is_dir() {
-            return Err(io::Error::other(format!(
-                "built path does not exist: {}",
-                path.display()
-            )));
-        }
-        return Ok(path.clone());
-    }
-
+#[cfg(feature = "source-build")]
+fn build_boringssl(config: &Config) -> io::Result<PathBuf> {
     let mut cfg = get_boringssl_cmake_config(config)?;
 
     let num_jobs = std::env::var("NUM_JOBS").ok().or_else(|| {
@@ -637,6 +651,7 @@ fn build_boringssl_or_get_prebuilt(config: &Config) -> io::Result<PathBuf> {
     Ok(if build_dir.exists() { build_dir } else { path })
 }
 
+#[cfg(feature = "source-build")]
 fn get_cpp_runtime_lib(config: &Config) -> io::Result<Option<&str>> {
     if let Some(cpp_lib) = &config.env.cpp_runtime_lib {
         let name = cpp_lib
@@ -664,10 +679,15 @@ fn get_cpp_runtime_lib(config: &Config) -> io::Result<Option<&str>> {
 ///   - `lib/` containing both platform-native static archives
 ///   - `lib/bcm.o` (if the FIPS build produces a separate module object)
 ///   - `include/openssl/...` (patched headers)
+///   - `bindings.rs` and `btls-native.json` (target-specific Rust ABI)
+#[cfg(feature = "source-build")]
 fn install_artifacts(
     config: &Config,
     install_dir: &Path,
     bssl_build_dir: &Path,
+    archives: &[PathBuf; 2],
+    runtime: &LinkRuntime,
+    generator: &serde_json::Value,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let install_dir = match install_dir.canonicalize() {
         Ok(dir) if dir.read_dir().is_ok_and(|mut d| d.next().is_none()) => dir,
@@ -680,16 +700,14 @@ fn install_artifacts(
     let lib_dir = install_dir.join("lib");
     fs::create_dir(&lib_dir)?;
 
-    let archives = find_archives(bssl_build_dir, &config.target_env, msvc_lib_subdir(config)?)?;
-    for archive in &archives {
+    for archive in archives {
         let name = archive
             .file_name()
             .ok_or("native archive has no file name")?;
         fs::copy(archive, lib_dir.join(name))?;
     }
-    if config.static_cxx_runtime() {
-        let runtime = resolve_static_runtime(config, bssl_build_dir, &archives)?;
-        cxx_runtime::export_archives(&lib_dir, &runtime)?;
+    if let LinkRuntime::Static(archives) = runtime {
+        cxx_runtime::export_archives(&lib_dir, archives)?;
     }
     if config.features.fips {
         let module = bssl_build_dir.join("bcm.o");
@@ -699,6 +717,16 @@ fn install_artifacts(
     }
 
     copy_tree::copy_tree(&get_include_path(config)?, &install_dir.join("include"))?;
+    fs::copy(
+        config.out_dir.join(package::BINDINGS),
+        install_dir.join(package::BINDINGS),
+    )?;
+    package::write(
+        &install_dir,
+        &package_contract(config),
+        runtime.dynamic_name(),
+        generator,
+    )?;
 
     eprintln!(
         "installed BoringSSL artifacts into {}",
@@ -721,52 +749,111 @@ fn main() -> ExitCode {
     }
 }
 
+fn package_contract(config: &Config) -> serde_json::Value {
+    // These are the native ABI/patch switches, not Rust-only API switches.
+    let features = &config.features;
+    serde_json::json!({
+        "btls_version": env!("CARGO_PKG_VERSION"),
+        "target": config.target,
+        "crt_static": config.target_features.iter().any(|f| f == "crt-static"),
+        "static_cxx_runtime": config.static_cxx_runtime(),
+        "fips": features.fips,
+        "rpk": features.rpk,
+        "underscore_wildcards": features.underscore_wildcards,
+        "prefix_symbols": features.prefix_symbols,
+        "allow_crl_extensions_bad_version": features.allow_crl_extensions_bad_version,
+        "relax_cert_validation": features.relax_cert_validation,
+    })
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     emit_rerun_if_changed(&config);
-    prepare_source(&config)?;
-    ensure_patches_applied(&config)?;
-
-    if config.features.prefix_symbols && config.env.path.is_some() {
-        println!(
-            "cargo:warning=a precompiled BoringSSL was provided, so this build cannot apply or \
-            verify symbol prefixing; the generated bindings still expect prefixed symbols, so the \
-            provided library must have been built with `-DBORINGSSL_PREFIX={}`",
-            PREFIX.as_str()
-        );
+    if let Some(path) = &config.env.path {
+        // The entire package was produced with matching native archives and
+        // declarations. Never invoke bindgen, CMake, or patch tools here.
+        let dynamic = package::install(path, &config.out_dir, &package_contract(&config))?;
+        let archives = find_archives(path, &config.target_env, None)?;
+        let runtime = if config.static_cxx_runtime() {
+            if dynamic.is_some() {
+                return Err("static native package declares a dynamic runtime".into());
+            }
+            LinkRuntime::Static(resolve_static_runtime(&config, None, &archives)?)
+        } else {
+            if let Some(explicit) = &config.env.cpp_runtime_lib
+                && dynamic.as_deref().map(std::ffi::OsStr::new) != Some(explicit.as_os_str())
+            {
+                return Err("C++ runtime override conflicts with packaged runtime".into());
+            }
+            dynamic.map_or(LinkRuntime::None, |name| LinkRuntime::Dynamic {
+                name,
+                directory: None,
+            })
+        };
+        if !config.env.docs_rs {
+            emit_link_directives(&config, &archives, &runtime)?;
+        }
+        fs::write(config.out_dir.join("bindings_module.rs"), GENERATED_MODULE)?;
+        return Ok(());
     }
 
-    if config.features.prefix_symbols && !config.env.docs_rs && config.env.path.is_none() {
+    #[cfg(feature = "source-build")]
+    {
+        build_from_source(&config)
+    }
+    #[cfg(not(feature = "source-build"))]
+    {
+        Err(
+            "enable source-build for a source build, or provide an exported BTLS native package"
+                .into(),
+        )
+    }
+}
+
+#[cfg(feature = "source-build")]
+fn build_from_source(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
+    prepare_source(config)?;
+    ensure_patches_applied(config)?;
+    if config.features.prefix_symbols && !config.env.docs_rs {
         regenerate_prefix_symbols(&config.source_dir, &config.out_dir)
             .map_err(|e| format!("could not generate BoringSSL's prefixed symbol list: {e}"))?;
     }
 
     let build_dir = if !config.env.docs_rs || config.env.export_to_install_dir.is_some() {
-        Some(build_boringssl_or_get_prebuilt(&config)?)
+        Some(build_boringssl(config)?)
     } else {
         None
     };
-    if !config.env.docs_rs {
-        let bssl_dir = build_dir
-            .as_deref()
-            .ok_or("missing native build directory")?;
-        let archives = find_archives(bssl_dir, &config.target_env, msvc_lib_subdir(&config)?)?;
-        emit_link_directives(&config, bssl_dir, &archives)?;
-        if config.features.prefix_symbols && config.env.path.is_none() {
-            // libssl holds the C++ symbols that `prefix_symbols.h` cannot rename, so it
-            // needs the audit at least as much as libcrypto does.
-            audit_prefixed_symbols(&config.source_dir, &archives, &config.target_os)
+    let native = build_dir
+        .as_ref()
+        .map(|dir| -> io::Result<_> {
+            let archives = find_archives(dir, &config.target_env, msvc_lib_subdir(config)?)?;
+            let runtime = source_runtime(config, dir, &archives)?;
+            Ok((archives, runtime))
+        })
+        .transpose()?;
+    if let Some((archives, runtime)) = &native
+        && !config.env.docs_rs
+    {
+        emit_link_directives(config, archives, runtime)?;
+        if config.features.prefix_symbols {
+            audit_prefixed_symbols(&config.source_dir, archives, &config.target_os)
                 .map_err(|e| format!("BoringSSL's prefixed symbol audit failed: {e}"))?;
         }
     }
-    generate_bindings(&config).map_err(|e| format!("could not generate bindings: {e}"))?;
+    let generator =
+        generate_bindings(config).map_err(|e| format!("could not generate bindings: {e}"))?;
     if let Some(install_dir) = &config.env.export_to_install_dir {
+        let (archives, runtime) = native.as_ref().ok_or("missing native build artifacts")?;
         install_artifacts(
-            &config,
+            config,
             install_dir,
             build_dir
                 .as_deref()
                 .ok_or("missing native build directory")?,
+            archives,
+            runtime,
+            &generator,
         )
         .map_err(|e| format!("install artifacts failed: {e}"))?;
     }
@@ -774,28 +861,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn emit_rerun_if_changed(config: &Config) {
-    println!("cargo:rerun-if-changed=patches");
-    let native_input = config.env.path.as_ref().or(config.env.source_path.as_ref());
-    if let Some(path) = native_input {
+    if let Some(path) = &config.env.path {
         println!("cargo:rerun-if-changed={}", path.display());
     } else {
-        println!("cargo:rerun-if-changed=deps/boringssl");
-    }
-    if let Some(path) = &config.env.include_path {
-        println!("cargo:rerun-if-changed={}", path.display());
+        println!("cargo:rerun-if-changed=patches");
+        if let Some(path) = &config.env.source_path {
+            println!("cargo:rerun-if-changed={}", path.display());
+        } else {
+            println!("cargo:rerun-if-changed=deps/boringssl");
+        }
     }
 }
 
 fn resolve_static_runtime(
     config: &Config,
-    build: &Path,
+    compiler: Option<&cxx_runtime::Toolchain>,
     archives: &[PathBuf; 2],
 ) -> io::Result<Vec<PathBuf>> {
-    let compiler = if config.env.path.is_none() {
-        Some(cxx_runtime::toolchain(build)?)
-    } else {
-        None
-    };
     let explicit = config
         .env
         .cpp_runtime_lib
@@ -810,10 +892,59 @@ fn resolve_static_runtime(
         .filter_map(|path| path.parent())
         .map(Path::canonicalize)
         .collect::<io::Result<Vec<_>>>()?;
-    cxx_runtime::resolve(compiler.as_ref(), &directories, explicit)
+    cxx_runtime::resolve(compiler, &directories, explicit)
 }
 
-fn emit_link_directives(config: &Config, build: &Path, archives: &[PathBuf; 2]) -> io::Result<()> {
+enum LinkRuntime {
+    None,
+    Static(Vec<PathBuf>),
+    Dynamic {
+        name: String,
+        directory: Option<PathBuf>,
+    },
+}
+
+impl LinkRuntime {
+    #[cfg(feature = "source-build")]
+    fn dynamic_name(&self) -> Option<&str> {
+        match self {
+            Self::Dynamic { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "source-build")]
+fn source_runtime(
+    config: &Config,
+    build: &Path,
+    archives: &[PathBuf; 2],
+) -> io::Result<LinkRuntime> {
+    if config.static_cxx_runtime() {
+        return resolve_static_runtime(config, Some(&cxx_runtime::toolchain(build)?), archives)
+            .map(LinkRuntime::Static);
+    }
+    if config.linux_cxx_runtime() && config.env.cpp_runtime_lib.is_none() {
+        let compiler = cxx_runtime::toolchain(build)?;
+        let name = cxx_runtime::dynamic_name(&compiler)?;
+        return Ok(LinkRuntime::Dynamic {
+            name: name.into(),
+            directory: cxx_runtime::dynamic_directory(&compiler, name).map(Path::to_path_buf),
+        });
+    }
+    Ok(
+        get_cpp_runtime_lib(config)?.map_or(LinkRuntime::None, |name| LinkRuntime::Dynamic {
+            name: name.into(),
+            directory: None,
+        }),
+    )
+}
+
+fn emit_link_directives(
+    config: &Config,
+    archives: &[PathBuf; 2],
+    runtime: &LinkRuntime,
+) -> io::Result<()> {
     let mut previous = None;
     for archive in archives {
         let parent = archive
@@ -827,30 +958,23 @@ fn emit_link_directives(config: &Config, build: &Path, archives: &[PathBuf; 2]) 
 
     println!("cargo:rustc-link-lib=static=ssl");
     println!("cargo:rustc-link-lib=static=crypto");
-    if config.static_cxx_runtime() {
-        let runtime = resolve_static_runtime(config, build, archives)?;
-        cxx_runtime::emit(&config.out_dir, &runtime)?;
-    } else if config.linux_cxx_runtime()
-        && config.env.path.is_none()
-        && config.env.cpp_runtime_lib.is_none()
-    {
-        let compiler = cxx_runtime::toolchain(build)?;
-        let runtime = cxx_runtime::dynamic_name(&compiler)?;
-        if let Some(directory) = cxx_runtime::dynamic_directory(&compiler, runtime) {
-            println!("cargo:rustc-link-search=native={}", directory.display());
+    match runtime {
+        LinkRuntime::Static(archives) => cxx_runtime::emit(&config.out_dir, archives)?,
+        LinkRuntime::Dynamic { name, directory } => {
+            if let Some(directory) = directory {
+                println!("cargo:rustc-link-search=native={}", directory.display());
+            }
+            println!("cargo:rustc-link-lib={name}");
         }
-        println!("cargo:rustc-link-lib={runtime}");
-    } else if let Some(cpp_lib) = get_cpp_runtime_lib(config)? {
-        println!("cargo:rustc-link-lib={cpp_lib}");
+        LinkRuntime::None => {}
     }
-
     if config.target_os == "windows" {
-        // Rust 1.87.0 compat - https://github.com/rust-lang/rust/pull/138233
         println!("cargo:rustc-link-lib=advapi32");
     }
     Ok(())
 }
 
+#[cfg(feature = "source-build")]
 fn check_include_path(path: PathBuf) -> Result<PathBuf, String> {
     if path.join("openssl").join("x509v3.h").exists() {
         Ok(path)
@@ -867,21 +991,15 @@ fn check_include_path(path: PathBuf) -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(feature = "source-build")]
 fn get_include_path(config: &Config) -> Result<PathBuf, String> {
-    if let Some(path) = &config.env.include_path {
-        return check_include_path(path.to_owned());
-    }
-
-    if let Some(bssl_path) = &config.env.path {
-        return check_include_path(bssl_path.join("include"));
-    }
-
     let src_path = &config.source_dir;
     check_include_path(src_path.join("include"))
         .or_else(|_| check_include_path(src_path.join("src").join("include")))
 }
 
-fn generate_bindings(config: &Config) -> Result<PathBuf, Box<dyn std::error::Error>> {
+#[cfg(feature = "source-build")]
+fn generate_bindings(config: &Config) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let include_path = get_include_path(config)?;
 
     let target_rust_version = bindgen::RustTarget::stable(100, 0)
@@ -946,7 +1064,37 @@ fn generate_bindings(config: &Config) -> Result<PathBuf, Box<dyn std::error::Err
     }
 
     let builder = bindgen_headers(builder, &include_path)?;
+    let extra_args = [
+        format!("BINDGEN_EXTRA_CLANG_ARGS_{}", config.target),
+        format!(
+            "BINDGEN_EXTRA_CLANG_ARGS_{}",
+            config.target.replace('-', "_")
+        ),
+        "BINDGEN_EXTRA_CLANG_ARGS".into(),
+    ];
+    for name in extra_args
+        .iter()
+        .map(String::as_str)
+        .chain(["LIBCLANG_PATH", "CLANG_PATH"])
+    {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
 
+    // Record the producer's generator coordinates only for explicit exports.
+    // The consumer does not need clang or its sysroot.
+    let generator = if config.env.export_to_install_dir.is_some() {
+        serde_json::json!({
+            "clang": bindgen::clang_version().full,
+            "arguments": builder.command_line_flags(),
+            "extra_clang_arguments": extra_args.iter().find_map(|name| std::env::var(name).ok()),
+            "native_arguments": config.env.native_environment.iter()
+                .filter(|(name, _)| name.starts_with("CC") || name.starts_with("CXX") || name.starts_with("CFLAGS") || name.starts_with("ASMFLAGS") || name.starts_with("CMAKE_TOOLCHAIN_FILE") || name.starts_with("CMAKE_SYSROOT"))
+                .filter_map(|(name, value)| value.as_ref().map(|value| (name, value.to_string_lossy())))
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        })
+    } else {
+        serde_json::Value::Null
+    };
     let bindings = builder.generate()?;
     let mut source_code = Vec::new();
     bindings
@@ -961,7 +1109,7 @@ fn generate_bindings(config: &Config) -> Result<PathBuf, Box<dyn std::error::Err
         )
     })?;
     fs::write(config.out_dir.join("bindings_module.rs"), GENERATED_MODULE)?;
-    Ok(bindings_path)
+    Ok(generator)
 }
 
 // The generator emits the C ABI unchanged. These exceptions are limited to the
@@ -1008,6 +1156,7 @@ mod generated {
 }
 "#;
 
+#[cfg(feature = "source-build")]
 fn bindgen_headers(
     mut builder: bindgen::Builder,
     include_path: &Path,
@@ -1077,6 +1226,7 @@ fn bindgen_headers(
 }
 
 /// err.h has anonymous `enum { ERR_LIB_NONE = 1 }`, which makes a dodgy `_bindgen_ty_1` name
+#[cfg(feature = "source-build")]
 fn ensure_err_lib_enum_is_named(source_code: &mut Vec<u8>) {
     let src = String::from_utf8_lossy(source_code);
     let enum_type = src

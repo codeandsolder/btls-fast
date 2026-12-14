@@ -7,6 +7,8 @@ license = "Apache-2.0"
 description = "BoringSSL crypto provider for jsonwebtoken"
 
 [features]
+default = ["source-build"]
+source-build = ["btls/source-build"]
 static-cxx-runtime = ["btls/static-cxx-runtime"]
 
 [dependencies]
