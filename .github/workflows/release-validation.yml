@@ -248,8 +248,8 @@ jobs:
         run: echo "CARGO_TARGET_$(echo ${{ matrix.target }} | tr \\-a-z _A-Z)_LINKER=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/$(echo ${{ matrix.target }} | sed s/armv7/armv7a/)21-clang++" >> "$GITHUB_ENV"
       - name: Resolve fleet compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
-      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Fetch deps
@@ -296,7 +296,7 @@ jobs:
           path: ${{ runner.temp }}/btls-native/
           if-no-files-found: error
           compression-level: 1
-      - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
         if: always()
 
   test-fips:
@@ -316,8 +316,8 @@ jobs:
         go-version: '>=1.27.0'
     - name: Resolve fleet compiler
       id: compiler
-      uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
-    - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+      uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
+    - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
       with:
         rust-toolchain: ${{ steps.compiler.outputs.channel }}
     - name: Run tests
@@ -334,7 +334,7 @@ jobs:
       # Both of these may no longer be the case after updating the BoringSSL
       # submodules to a new revision, so it's important to test this on CI.
       run: cargo package --locked -p btls-sys --features fips
-    - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+    - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
       if: always()
 
   test-boringssl:
@@ -368,8 +368,8 @@ jobs:
       run: rustup show
     - name: Resolve fleet compiler
       id: compiler
-      uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
-    - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+      uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
+    - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
       with:
         rust-toolchain: ${{ steps.compiler.outputs.channel }}
     - name: Configure BoringSSL ASan build
@@ -399,7 +399,7 @@ jobs:
     - name: Run BoringSSL SSL runner tests through SSL_open_app_data
       working-directory: btls-sys/deps/boringssl/ssl/test/runner
       run: go test -shim-extra-flags=-open-app-data
-    - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+    - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
       if: always()
 
   cross-build:
@@ -438,13 +438,13 @@ jobs:
         run: echo "CXXFLAGS=-D__STDC_FORMAT_MACROS" >> $GITHUB_ENV
       - name: Resolve fleet compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
-      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Build for ${{ matrix.target }}
         run: cargo build --locked --target ${{ matrix.target }} --all-targets
-      - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
         if: always()
 
   test-features:
@@ -464,8 +464,8 @@ jobs:
           cache-dependency-path: btls-sys/deps/boringssl/go.sum
       - name: Resolve fleet compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
-      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Run `rpk` and `underscore-wildcards` tests
@@ -502,7 +502,7 @@ jobs:
           fi
           cat "$log"
           grep -qF '`prefix-symbols` features are mutually exclusive' "$log"
-      - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
         if: always()
 
   prefix-symbols:
@@ -596,8 +596,8 @@ jobs:
         run: rustup show
       - name: Resolve fleet compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
-      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Create test project
@@ -724,5 +724,5 @@ jobs:
         working-directory: btls-sys
         shell: bash
         run: cargo package --locked --features prefix-symbols
-      - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e43ace0078ab9b9d44fa6f32ccb84f00dbbac1c9 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@4350560ea8ef6ebdb7f0230178e44563e12838be # ci-release
         if: always()
